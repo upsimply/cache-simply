@@ -19,12 +19,12 @@ A small, self-hosted web UI for Redis and Valkey, built to sit next to a hosting
 
 ## Install
 
-Download the zip from the [latest release](https://github.com/wpsimply/redis-simply/releases/latest). It holds only the files a server needs, inside a single `redis-simply/` directory:
+Download the zip from the [latest release](https://github.com/upsimply/redis-simply/releases/latest). It holds only the files a server needs, inside a single `redis-simply/` directory:
 
 ```sh
 version=1.0.0
-curl -fsSLO "https://github.com/wpsimply/redis-simply/releases/download/v${version}/redis-simply-${version}.zip"
-curl -fsSLO "https://github.com/wpsimply/redis-simply/releases/download/v${version}/redis-simply-${version}.zip.sha256"
+curl -fsSLO "https://github.com/upsimply/redis-simply/releases/download/v${version}/redis-simply-${version}.zip"
+curl -fsSLO "https://github.com/upsimply/redis-simply/releases/download/v${version}/redis-simply-${version}.zip.sha256"
 sha256sum -c "redis-simply-${version}.zip.sha256"
 unzip -q "redis-simply-${version}.zip" -d /var/www
 cd /var/www/redis-simply && cp .env.example .env
@@ -37,7 +37,7 @@ Cloning the repository works too, but brings the tests and CI files along.
 The app doesn't need Composer, but it can be installed with it:
 
 ```sh
-composer create-project wpsimply/redis-simply /var/www/redis-simply
+composer create-project upsimply/redis-simply /var/www/redis-simply
 ```
 
 This installs the runtime files and leaves out the tests, examples and CI files, like the release zip. It also copies `.env.example` to `.env`, sets the storage directories to `0700`, and generates `vendor/autoload.php`. When that file exists, `bootstrap.php` uses it instead of its own autoloader, so any package you add with `composer require` is also available in `config.php`. `vendor/` sits outside `public/`, so the web server never serves it.
@@ -51,17 +51,17 @@ Composer checks the PHP extensions of the CLI PHP. If only PHP-FPM has phpredis,
 To pin Redis Simply alongside other packages, for example in your control panel's repository, require it instead:
 
 ```sh
-composer require wpsimply/redis-simply
+composer require upsimply/redis-simply
 ```
 
-Composer replaces the whole `vendor/wpsimply/redis-simply/` directory on every update, so keep your configuration and state outside it. Set `REDIS_SIMPLY_HOME` in the real environment (the PHP-FPM pool's `env[...]`, see [`examples/php-fpm.conf`](examples/php-fpm.conf)) to a directory that holds `.env`, `config.php` and `storage/`:
+Composer replaces the whole `vendor/upsimply/redis-simply/` directory on every update, so keep your configuration and state outside it. Set `REDIS_SIMPLY_HOME` in the real environment (the PHP-FPM pool's `env[...]`, see [`examples/php-fpm.conf`](examples/php-fpm.conf)) to a directory that holds `.env`, `config.php` and `storage/`:
 
 ```sh
 mkdir -p /etc/redis-simply/storage/sessions /etc/redis-simply/storage/sso-tokens
-cp vendor/wpsimply/redis-simply/.env.example /etc/redis-simply/.env
+cp vendor/upsimply/redis-simply/.env.example /etc/redis-simply/.env
 ```
 
-`REDIS_SIMPLY_HOME` can't be set in `.env`, because it decides where `.env` is read from. Point the web server at `vendor/wpsimply/redis-simply/public`, and apply the permissions below to `/etc/redis-simply/storage`. Composer doesn't run a dependency's scripts, so none of the `create-project` setup happens here.
+`REDIS_SIMPLY_HOME` can't be set in `.env`, because it decides where `.env` is read from. Point the web server at `vendor/upsimply/redis-simply/public`, and apply the permissions below to `/etc/redis-simply/storage`. Composer doesn't run a dependency's scripts, so none of the `create-project` setup happens here.
 
 ### Permissions
 
