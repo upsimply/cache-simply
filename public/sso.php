@@ -2,13 +2,13 @@
 
 declare(strict_types=1);
 
-use RedisSimply\Session;
-use RedisSimply\TokenStore;
-use RedisSimply\UserError;
+use ValkeySimply\Session;
+use ValkeySimply\TokenStore;
+use ValkeySimply\UserError;
 
 $config = require dirname(__DIR__).'/bootstrap.php';
 
-redis_simply_headers();
+valkey_simply_headers();
 
 $session = new Session($config);
 
@@ -27,7 +27,7 @@ if (isset($_GET['start'])) {
     $issueUrl = $config->get('sso.issue_url');
 
     if (! is_string($issueUrl) || $issueUrl === '') {
-        $fail('Sign-on from Redis Simply is not set up. Open Redis Simply from your control panel.', 404);
+        $fail('Sign-on from Valkey Simply is not set up. Open Valkey Simply from your control panel.', 404);
     }
 
     $query = http_build_query([...array_diff_key($_GET, ['start' => true, 'binding' => true]), 'binding' => $session->startSignOn()]);

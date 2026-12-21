@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace RedisSimply;
+namespace ValkeySimply;
 
 /**
  * Recognises what a string value holds and renders a readable version of it.

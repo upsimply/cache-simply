@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace RedisSimply;
+namespace ValkeySimply;
 
 use RuntimeException;
 

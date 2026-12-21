@@ -2,12 +2,12 @@
 
 declare(strict_types=1);
 
-namespace RedisSimply\Tests;
+namespace ValkeySimply\Tests;
 
-use RedisSimply\Codec;
-use RedisSimply\Formatter;
-use RedisSimply\Keys;
-use RedisSimply\UserError;
+use ValkeySimply\Codec;
+use ValkeySimply\Formatter;
+use ValkeySimply\Keys;
+use ValkeySimply\UserError;
 
 final class KeysTest extends TestCase
 {
@@ -193,7 +193,7 @@ final class KeysTest extends TestCase
 
     public function testWorksForARestrictedAclUserAndReportsWhatItMayNotDo(): void
     {
-        $user = 'redis-simply-test-'.bin2hex(random_bytes(4));
+        $user = 'valkey-simply-test-'.bin2hex(random_bytes(4));
         $this->redis->rawCommand('ACL', 'SETUSER', $user, 'on', '>secret', '~*', '&*', '+@all', '-@admin', '-@dangerous', '-memory');
 
         try {
@@ -203,7 +203,7 @@ final class KeysTest extends TestCase
             $restricted->auth([$user, 'secret']);
             $restricted->select($target['db']);
 
-            $client = new \RedisSimply\Client($restricted);
+            $client = new \ValkeySimply\Client($restricted);
             $keys = new Keys($client, new Formatter);
 
             $keys->create('k', 'string', ['value' => 'v'], null);

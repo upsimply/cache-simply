@@ -17,7 +17,7 @@ return [
      * Use either a Unix socket or a host and port.
      */
     'redis' => [
-        'socket' => '/run/redis-simply/{target}.sock',
+        'socket' => '/run/valkey-simply/{target}.sock',
         // 'host' => '127.0.0.1',
         // 'port' => 6379,
         'timeout' => 3.0,
@@ -41,7 +41,7 @@ return [
 
     'session' => [
         'save_path' => __DIR__.'/storage/sessions',
-        'name' => 'RedisSimplySession',
+        'name' => 'ValkeySimplySession',
         'secure' => true,
         'idle_timeout' => 1800,
         'lifetime' => 28800,
@@ -53,7 +53,7 @@ return [
      */
     'panel_url' => null,
 
-    'title' => 'Redis Simply',
+    'title' => 'Valkey Simply',
 
     'limits' => [
         // Bytes of a string value sent to the browser before it is truncated.

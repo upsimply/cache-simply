@@ -2,15 +2,15 @@
 
 declare(strict_types=1);
 
-use RedisSimply\Client;
-use RedisSimply\Connection;
-use RedisSimply\Session;
-use RedisSimply\Transfer;
-use RedisSimply\UserError;
+use ValkeySimply\Client;
+use ValkeySimply\Connection;
+use ValkeySimply\Session;
+use ValkeySimply\Transfer;
+use ValkeySimply\UserError;
 
 $config = require dirname(__DIR__).'/bootstrap.php';
 
-redis_simply_headers();
+valkey_simply_headers();
 header('Content-Type: application/json; charset=utf-8');
 
 $session = new Session($config);
@@ -19,7 +19,7 @@ try {
     $grant = $session->grant($_POST['db'] ?? null);
 
     if ($grant === null) {
-        throw new UserError('Your session has ended. Open Redis Simply again from your control panel.', 401);
+        throw new UserError('Your session has ended. Open Valkey Simply again from your control panel.', 401);
     }
 
     if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {

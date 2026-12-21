@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-use RedisSimply\Session;
+use ValkeySimply\Session;
 
 $config = require dirname(__DIR__).'/bootstrap.php';
 
-redis_simply_headers();
+valkey_simply_headers();
 
 $session = new Session($config);
 

@@ -2,14 +2,14 @@
 
 declare(strict_types=1);
 
-use RedisSimply\Api;
-use RedisSimply\Connection;
-use RedisSimply\Session;
-use RedisSimply\UserError;
+use ValkeySimply\Api;
+use ValkeySimply\Connection;
+use ValkeySimply\Session;
+use ValkeySimply\UserError;
 
 $config = require dirname(__DIR__).'/bootstrap.php';
 
-redis_simply_headers();
+valkey_simply_headers();
 header('Content-Type: application/json; charset=utf-8');
 
 $method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');
@@ -34,7 +34,7 @@ try {
     http_response_code($e->status);
     echo json_encode(['error' => $e->getMessage()], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
 } catch (Throwable $e) {
-    error_log('redis-simply: '.$e);
+    error_log('valkey-simply: '.$e);
     http_response_code(500);
     echo json_encode(['error' => 'Something went wrong. The error has been logged.']);
 }

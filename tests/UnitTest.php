@@ -2,18 +2,18 @@
 
 declare(strict_types=1);
 
-namespace RedisSimply\Tests;
+namespace ValkeySimply\Tests;
 
-use RedisSimply\Codec;
-use RedisSimply\Config;
-use RedisSimply\Connection;
-use RedisSimply\Env;
-use RedisSimply\Formatter;
-use RedisSimply\Serialized;
-use RedisSimply\Session;
-use RedisSimply\TokenStore;
-use RedisSimply\Transfer;
-use RedisSimply\UserError;
+use ValkeySimply\Codec;
+use ValkeySimply\Config;
+use ValkeySimply\Connection;
+use ValkeySimply\Env;
+use ValkeySimply\Formatter;
+use ValkeySimply\Serialized;
+use ValkeySimply\Session;
+use ValkeySimply\TokenStore;
+use ValkeySimply\Transfer;
+use ValkeySimply\UserError;
 use RuntimeException;
 
 /**
@@ -45,25 +45,25 @@ final class UnitTest extends TestCase
     {
         $parsed = Env::parse(<<<'ENV'
             # comment
-            export REDIS_SIMPLY_TITLE="My \"Redis\""
-            REDIS_SIMPLY_HOST=10.0.0.1 # inline comment
-            REDIS_SIMPLY_PANEL_URL='https://panel.test/#hash'
-            REDIS_SIMPLY_SOCKET=
+            export VALKEY_SIMPLY_TITLE="My \"Redis\""
+            VALKEY_SIMPLY_HOST=10.0.0.1 # inline comment
+            VALKEY_SIMPLY_PANEL_URL='https://panel.test/#hash'
+            VALKEY_SIMPLY_SOCKET=
             not a line
             ENV);
 
-        self::assertSame('My "Redis"', $parsed['REDIS_SIMPLY_TITLE']);
-        self::assertSame('10.0.0.1', $parsed['REDIS_SIMPLY_HOST']);
-        self::assertSame('https://panel.test/#hash', $parsed['REDIS_SIMPLY_PANEL_URL']);
-        self::assertSame('', $parsed['REDIS_SIMPLY_SOCKET']);
+        self::assertSame('My "Redis"', $parsed['VALKEY_SIMPLY_TITLE']);
+        self::assertSame('10.0.0.1', $parsed['VALKEY_SIMPLY_HOST']);
+        self::assertSame('https://panel.test/#hash', $parsed['VALKEY_SIMPLY_PANEL_URL']);
+        self::assertSame('', $parsed['VALKEY_SIMPLY_SOCKET']);
     }
 
     public function testRealEnvironmentWinsOverDotenvAndEmptyMeansDefault(): void
     {
         $dir = self::tempDir();
-        file_put_contents($dir.'/.env', "REDIS_SIMPLY_PORT=7000\nREDIS_SIMPLY_HOST=file-host\nREDIS_SIMPLY_TOKEN_DIR=\nREDIS_SIMPLY_SESSION_SECURE=false\n");
+        file_put_contents($dir.'/.env', "VALKEY_SIMPLY_PORT=7000\nVALKEY_SIMPLY_HOST=file-host\nVALKEY_SIMPLY_TOKEN_DIR=\nVALKEY_SIMPLY_SESSION_SECURE=false\n");
 
-        $overrides = Env::overrides($dir.'/.env', ['REDIS_SIMPLY_HOST' => 'env-host']);
+        $overrides = Env::overrides($dir.'/.env', ['VALKEY_SIMPLY_HOST' => 'env-host']);
         $config = Config::fromArray($dir, $overrides);
 
         self::assertSame('env-host', $config->get('redis.host'));
@@ -72,16 +72,33 @@ final class UnitTest extends TestCase
         self::assertSame($dir.'/storage/sso-tokens', $config->get('sso.token_dir'));
     }
 
+    public function testVariablesAreStillReadUnderTheirRedisSimplyNames(): void
+    {
+        $dir = self::tempDir();
+        file_put_contents($dir.'/.env', "REDIS_SIMPLY_PORT=7000\nREDIS_SIMPLY_HOST=old-file-host\nVALKEY_SIMPLY_HOST=file-host\nVALKEY_SIMPLY_TITLE=From file\n");
+
+        $config = Config::fromArray($dir, Env::overrides($dir.'/.env', []));
+
+        self::assertSame(7000, $config->get('redis.port'));
+        self::assertSame('file-host', $config->get('redis.host'));
+
+        // An old name in the real environment still wins over .env.
+        $config = Config::fromArray($dir, Env::overrides($dir.'/.env', ['REDIS_SIMPLY_TITLE' => 'From env']));
+
+        self::assertSame('From env', $config->get('title'));
+        self::assertSame(realpath($dir), Env::home('/app', ['REDIS_SIMPLY_HOME' => $dir]));
+    }
+
     public function testHomeComesFromTheRealEnvironmentOnly(): void
     {
         $dir = self::tempDir();
 
         self::assertSame('/app', Env::home('/app', []));
-        self::assertSame('/app', Env::home('/app', ['REDIS_SIMPLY_HOME' => ' ']));
-        self::assertSame(realpath($dir), Env::home('/app', ['REDIS_SIMPLY_HOME' => $dir.'/']));
-        self::assertThrows(RuntimeException::class, fn () => Env::home('/app', ['REDIS_SIMPLY_HOME' => $dir.'/missing']), 'not a directory');
+        self::assertSame('/app', Env::home('/app', ['VALKEY_SIMPLY_HOME' => ' ']));
+        self::assertSame(realpath($dir), Env::home('/app', ['VALKEY_SIMPLY_HOME' => $dir.'/']));
+        self::assertThrows(RuntimeException::class, fn () => Env::home('/app', ['VALKEY_SIMPLY_HOME' => $dir.'/missing']), 'not a directory');
 
-        file_put_contents($dir.'/.env', "REDIS_SIMPLY_TITLE=From home\n");
+        file_put_contents($dir.'/.env', "VALKEY_SIMPLY_TITLE=From home\n");
         $config = Config::fromArray($dir, Env::overrides($dir.'/.env', []));
 
         self::assertSame('From home', $config->get('title'));
@@ -144,7 +161,7 @@ final class UnitTest extends TestCase
         self::assertThrows(UserError::class, fn () => $session->grant('99'), 'Unknown database');
 
         // Without the key cookie, the session is worthless.
-        unset($_COOKIE['RedisSimplySessionKey']);
+        unset($_COOKIE['ValkeySimplySessionKey']);
         self::assertSame(null, $session->grant());
 
         session_write_close();
@@ -157,12 +174,12 @@ final class UnitTest extends TestCase
 
         $session->signIn(['target' => 'h42', 'user' => null, 'password' => 'hunter2', 'db' => 0, 'prefix' => null, 'label' => 'Acme']);
 
-        self::assertSame('__Host-RedisSimplySession', session_name());
-        self::assertTrue(isset($_COOKIE['__Host-RedisSimplySessionKey']));
+        self::assertSame('__Host-ValkeySimplySession', session_name());
+        self::assertTrue(isset($_COOKIE['__Host-ValkeySimplySessionKey']));
         self::assertSame('', session_get_cookie_params()['domain']);
 
         session_write_close();
-        session_name('RedisSimplySession');
+        session_name('ValkeySimplySession');
     }
 
     public function testSignOnStartsWithAProofOnlyThisBrowserHolds(): void
@@ -177,9 +194,9 @@ final class UnitTest extends TestCase
 
         self::assertTrue($proof !== null && TokenStore::binding($proof) === $binding);
 
-        $_COOKIE['RedisSimplySessionSignOn'] = 'not a proof';
+        $_COOKIE['ValkeySimplySessionSignOn'] = 'not a proof';
         self::assertSame(null, $session->signOnProof());
-        unset($_COOKIE['RedisSimplySessionSignOn']);
+        unset($_COOKIE['ValkeySimplySessionSignOn']);
     }
 
     public function testExpiredTokenIsRejectedAndRemoved(): void
@@ -209,9 +226,9 @@ final class UnitTest extends TestCase
 
     public function testSocketPathIsBuiltFromTheTemplate(): void
     {
-        $connection = new Connection(Config::fromArray(__DIR__, ['redis' => ['socket' => '/run/redis-simply/{target}.sock']]));
+        $connection = new Connection(Config::fromArray(__DIR__, ['redis' => ['socket' => '/run/valkey-simply/{target}.sock']]));
 
-        self::assertSame('/run/redis-simply/h7.sock', $connection->socketFor('h7'));
+        self::assertSame('/run/valkey-simply/h7.sock', $connection->socketFor('h7'));
         self::assertThrows(UserError::class, fn () => $connection->socketFor('../h7'));
         self::assertSame(null, (new Connection(Config::fromArray(__DIR__, [])))->socketFor('h7'));
     }

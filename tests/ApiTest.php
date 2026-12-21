@@ -2,13 +2,13 @@
 
 declare(strict_types=1);
 
-namespace RedisSimply\Tests;
+namespace ValkeySimply\Tests;
 
-use RedisSimply\Api;
-use RedisSimply\Codec;
-use RedisSimply\Connection;
-use RedisSimply\Session;
-use RedisSimply\UserError;
+use ValkeySimply\Api;
+use ValkeySimply\Codec;
+use ValkeySimply\Connection;
+use ValkeySimply\Session;
+use ValkeySimply\UserError;
 
 final class ApiTest extends TestCase
 {

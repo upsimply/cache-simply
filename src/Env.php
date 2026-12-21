@@ -2,14 +2,16 @@
 
 declare(strict_types=1);
 
-namespace RedisSimply;
+namespace ValkeySimply;
 
 use RuntimeException;
 
 /**
  * Reads configuration from the environment and an optional .env file.
  *
- * Only REDIS_SIMPLY_* variables are considered. A variable set in the real
+ * Only VALKEY_SIMPLY_* variables are considered, and the REDIS_SIMPLY_* names
+ * they had while the app was Redis Simply: an old name is read as the new one
+ * wherever the new one is not set beside it. A variable set in the real
  * environment (PHP-FPM's `env[...]`, a container, the shell) wins over the
  * same variable in .env, the way dotenv loaders usually behave. Nothing is
  * written back into the process environment.
@@ -24,32 +26,40 @@ final class Env
      * Environment variable => config path, with the type it is read as.
      */
     public const array MAP = [
-        'REDIS_SIMPLY_TITLE' => ['title', 'string'],
-        'REDIS_SIMPLY_PANEL_URL' => ['panel_url', 'string'],
-        'REDIS_SIMPLY_SOCKET' => ['redis.socket', 'string'],
-        'REDIS_SIMPLY_HOST' => ['redis.host', 'string'],
-        'REDIS_SIMPLY_PORT' => ['redis.port', 'int'],
-        'REDIS_SIMPLY_TIMEOUT' => ['redis.timeout', 'float'],
-        'REDIS_SIMPLY_READ_TIMEOUT' => ['redis.read_timeout', 'float'],
-        'REDIS_SIMPLY_DATABASES' => ['redis.databases', 'int'],
-        'REDIS_SIMPLY_TOKEN_DIR' => ['sso.token_dir', 'string'],
-        'REDIS_SIMPLY_TOKEN_TTL' => ['sso.token_ttl', 'int'],
-        'REDIS_SIMPLY_SSO_ISSUE_URL' => ['sso.issue_url', 'string'],
-        'REDIS_SIMPLY_SSO_REQUIRE_BINDING' => ['sso.require_binding', 'bool'],
-        'REDIS_SIMPLY_SESSION_PATH' => ['session.save_path', 'string'],
-        'REDIS_SIMPLY_SESSION_NAME' => ['session.name', 'string'],
-        'REDIS_SIMPLY_SESSION_SECURE' => ['session.secure', 'bool'],
-        'REDIS_SIMPLY_SESSION_IDLE_TIMEOUT' => ['session.idle_timeout', 'int'],
-        'REDIS_SIMPLY_SESSION_LIFETIME' => ['session.lifetime', 'int'],
-        'REDIS_SIMPLY_STRING_PREVIEW' => ['limits.string_preview', 'int'],
-        'REDIS_SIMPLY_ITEM_PREVIEW' => ['limits.item_preview', 'int'],
-        'REDIS_SIMPLY_SCAN_PAGE' => ['limits.scan_page', 'int'],
-        'REDIS_SIMPLY_BULK_BUDGET' => ['limits.bulk_budget', 'int'],
-        'REDIS_SIMPLY_DECODE_SERIALIZED' => ['decode_serialized', 'bool'],
+        'VALKEY_SIMPLY_TITLE' => ['title', 'string'],
+        'VALKEY_SIMPLY_PANEL_URL' => ['panel_url', 'string'],
+        'VALKEY_SIMPLY_SOCKET' => ['redis.socket', 'string'],
+        'VALKEY_SIMPLY_HOST' => ['redis.host', 'string'],
+        'VALKEY_SIMPLY_PORT' => ['redis.port', 'int'],
+        'VALKEY_SIMPLY_TIMEOUT' => ['redis.timeout', 'float'],
+        'VALKEY_SIMPLY_READ_TIMEOUT' => ['redis.read_timeout', 'float'],
+        'VALKEY_SIMPLY_DATABASES' => ['redis.databases', 'int'],
+        'VALKEY_SIMPLY_TOKEN_DIR' => ['sso.token_dir', 'string'],
+        'VALKEY_SIMPLY_TOKEN_TTL' => ['sso.token_ttl', 'int'],
+        'VALKEY_SIMPLY_SSO_ISSUE_URL' => ['sso.issue_url', 'string'],
+        'VALKEY_SIMPLY_SSO_REQUIRE_BINDING' => ['sso.require_binding', 'bool'],
+        'VALKEY_SIMPLY_SESSION_PATH' => ['session.save_path', 'string'],
+        'VALKEY_SIMPLY_SESSION_NAME' => ['session.name', 'string'],
+        'VALKEY_SIMPLY_SESSION_SECURE' => ['session.secure', 'bool'],
+        'VALKEY_SIMPLY_SESSION_IDLE_TIMEOUT' => ['session.idle_timeout', 'int'],
+        'VALKEY_SIMPLY_SESSION_LIFETIME' => ['session.lifetime', 'int'],
+        'VALKEY_SIMPLY_STRING_PREVIEW' => ['limits.string_preview', 'int'],
+        'VALKEY_SIMPLY_ITEM_PREVIEW' => ['limits.item_preview', 'int'],
+        'VALKEY_SIMPLY_SCAN_PAGE' => ['limits.scan_page', 'int'],
+        'VALKEY_SIMPLY_BULK_BUDGET' => ['limits.bulk_budget', 'int'],
+        'VALKEY_SIMPLY_DECODE_SERIALIZED' => ['decode_serialized', 'bool'],
     ];
 
     /**
-     * The directory holding .env, config.php and storage/: REDIS_SIMPLY_HOME
+     * The prefix every variable carries, and the one it carried before the
+     * app was renamed.
+     */
+    private const string PREFIX = 'VALKEY_SIMPLY_';
+
+    private const string LEGACY_PREFIX = 'REDIS_SIMPLY_';
+
+    /**
+     * The directory holding .env, config.php and storage/: VALKEY_SIMPLY_HOME
      * when the real environment sets it, the application directory otherwise.
      * It locates .env, so .env itself cannot set it.
      *
@@ -60,7 +70,7 @@ final class Env
      */
     public static function home(string $default, ?array $environment = null): string
     {
-        $dir = trim(($environment ?? self::environment())['REDIS_SIMPLY_HOME'] ?? '');
+        $dir = trim(self::current($environment ?? self::environment())['VALKEY_SIMPLY_HOME'] ?? '');
 
         if ($dir === '') {
             return $default;
@@ -69,7 +79,7 @@ final class Env
         $real = realpath($dir);
 
         if ($real === false || ! is_dir($real)) {
-            throw new RuntimeException("REDIS_SIMPLY_HOME is not a directory: {$dir}");
+            throw new RuntimeException("VALKEY_SIMPLY_HOME is not a directory: {$dir}");
         }
 
         return $real;
@@ -84,8 +94,8 @@ final class Env
     public static function overrides(?string $file, ?array $environment = null): array
     {
         $values = [
-            ...($file !== null && is_file($file) ? self::parse((string) file_get_contents($file)) : []),
-            ...($environment ?? self::environment()),
+            ...self::current($file !== null && is_file($file) ? self::parse((string) file_get_contents($file)) : []),
+            ...self::current($environment ?? self::environment()),
         ];
 
         $overrides = [];
@@ -115,6 +125,35 @@ final class Env
         }
 
         return $overrides;
+    }
+
+    /**
+     * Read the variables of one source under their current names.
+     *
+     * A REDIS_SIMPLY_* variable stands for its VALKEY_SIMPLY_* successor
+     * unless the same source sets that one too. Each source is read on its
+     * own, so an old name in the real environment still wins over .env.
+     *
+     * @param  array<string, string>  $values
+     * @return array<string, string>
+     */
+    private static function current(array $values): array
+    {
+        $current = [];
+
+        foreach ($values as $name => $value) {
+            if (str_starts_with($name, self::LEGACY_PREFIX)) {
+                $current[self::PREFIX.substr($name, strlen(self::LEGACY_PREFIX))] ??= $value;
+            }
+        }
+
+        foreach ($values as $name => $value) {
+            if (! str_starts_with($name, self::LEGACY_PREFIX)) {
+                $current[$name] = $value;
+            }
+        }
+
+        return $current;
     }
 
     /**
@@ -185,7 +224,7 @@ final class Env
         $values = [];
 
         foreach ([...$_SERVER, ...$_ENV, ...getenv()] as $name => $value) {
-            if (is_string($name) && str_starts_with($name, 'REDIS_SIMPLY_') && is_string($value)) {
+            if (is_string($name) && is_string($value) && (str_starts_with($name, self::PREFIX) || str_starts_with($name, self::LEGACY_PREFIX))) {
                 $values[$name] = $value;
             }
         }
