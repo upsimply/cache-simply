@@ -56,6 +56,45 @@ final class Keys
         return 1
         LUA;
 
+    /**
+     * One page of a hash, list or stream with every value cut to the preview
+     * size inside Redis, so a page of very large values is never sent whole
+     * only to be thrown away here. Each value comes back with whether it was
+     * cut, and a list element with the hash of all of it, which is what an
+     * edit is checked against ({@see self::LIST_SCRIPT}).
+     */
+    private const string PAGE_SCRIPT = <<<'LUA'
+        local limit = tonumber(ARGV[2])
+        local function cut(value)
+            if #value > limit then return string.sub(value, 1, limit), 1 end
+            return value, 0
+        end
+        local out = {}
+        if ARGV[1] == 'hash' then
+            local reply = redis.call('HSCAN', KEYS[1], ARGV[3], 'COUNT', ARGV[4])
+            for i = 1, #reply[2], 2 do
+                local shown, truncated = cut(reply[2][i + 1])
+                out[#out + 1] = {reply[2][i], shown, truncated}
+            end
+            return {reply[1], out}
+        elseif ARGV[1] == 'list' then
+            for _, value in ipairs(redis.call('LRANGE', KEYS[1], ARGV[3], ARGV[4])) do
+                local shown, truncated = cut(value)
+                out[#out + 1] = {shown, truncated, redis.sha1hex(value)}
+            end
+            return out
+        end
+        for _, entry in ipairs(redis.call('XREVRANGE', KEYS[1], ARGV[3], '-', 'COUNT', ARGV[4])) do
+            local fields = {}
+            for i = 1, #entry[2], 2 do
+                local shown, truncated = cut(entry[2][i + 1])
+                fields[#fields + 1] = {entry[2][i], shown, truncated}
+            end
+            out[#out + 1] = {entry[1], fields}
+        end
+        return out
+        LUA;
+
     private bool $memoryAllowed = true;
 
     public function __construct(
@@ -410,19 +449,16 @@ final class Keys
      */
     private function metaRows(array $keys): array
     {
-        $script = ['EVAL', self::META_SCRIPT, count($keys), ...$keys, $this->memoryAllowed ? '1' : '0'];
-
         try {
-            return $this->client->call(...$script);
+            return $this->client->script(self::META_SCRIPT, $keys, $this->memoryAllowed ? '1' : '0');
         } catch (UserError $e) {
             if (! str_starts_with($e->getMessage(), 'Not permitted') || ! $this->memoryAllowed) {
                 throw $e;
             }
 
             $this->memoryAllowed = false;
-            $script[array_key_last($script)] = '0';
 
-            return $this->client->call(...$script);
+            return $this->client->script(self::META_SCRIPT, $keys, '0');
         }
     }
 
@@ -459,14 +495,14 @@ final class Keys
      */
     private function readHash(string $key, string $cursor, int $count): array
     {
-        [$next, $flat] = $this->client->call('HSCAN', $key, $cursor, 'COUNT', $count);
+        [$next, $rows] = $this->page('hash', $key, $cursor, $count);
         $items = [];
 
-        for ($i = 0, $n = count($flat); $i < $n; $i += 2) {
-            $items[] = ['field' => Codec::encode((string) $flat[$i]), ...$this->preview((string) $flat[$i + 1])];
+        foreach ($rows as [$field, $value, $truncated]) {
+            $items[] = ['field' => Codec::encode((string) $field), ...$this->preview((string) $value, (bool) $truncated)];
         }
 
-        return ['items' => $items, 'cursor' => $next];
+        return ['items' => $items, 'cursor' => (string) $next];
     }
 
     /**
@@ -474,11 +510,10 @@ final class Keys
      */
     private function readList(string $key, int $offset, int $count): array
     {
-        $values = $this->client->call('LRANGE', $key, $offset, $offset + $count - 1) ?? [];
         $items = [];
 
-        foreach ($values as $i => $value) {
-            $items[] = ['index' => $offset + $i, 'hash' => sha1((string) $value), ...$this->preview((string) $value)];
+        foreach ($this->page('list', $key, $offset, $offset + $count - 1) as $i => [$value, $truncated, $hash]) {
+            $items[] = ['index' => $offset + $i, 'hash' => (string) $hash, ...$this->preview((string) $value, (bool) $truncated)];
         }
 
         return ['items' => $items, 'offset' => $offset];
@@ -520,14 +555,14 @@ final class Keys
     private function readStream(string $key, ?string $before, int $count): array
     {
         $end = is_string($before) && preg_match('/^\d+-\d+$/', $before) === 1 ? '('.$before : '+';
-        $entries = $this->client->call('XREVRANGE', $key, $end, '-', 'COUNT', $count) ?? [];
+        $entries = $this->page('stream', $key, $end, $count);
         $items = [];
 
-        foreach ($entries as [$id, $flat]) {
+        foreach ($entries as [$id, $rows]) {
             $fields = [];
 
-            for ($i = 0, $n = count($flat); $i < $n; $i += 2) {
-                $fields[] = ['field' => Codec::encode((string) $flat[$i]), ...$this->preview((string) $flat[$i + 1])];
+            foreach ($rows as [$field, $value, $truncated]) {
+                $fields[] = ['field' => Codec::encode((string) $field), ...$this->preview((string) $value, (bool) $truncated)];
             }
 
             $items[] = ['id' => $id, 'fields' => $fields];
@@ -540,26 +575,34 @@ final class Keys
     }
 
     /**
-     * An item value cut down to the preview size.
+     * One page of a collection, its values already cut to the preview size.
+     *
+     * @return list<mixed>
+     */
+    private function page(string $type, string $key, string|int $from, string|int $to): array
+    {
+        return $this->client->script(self::PAGE_SCRIPT, [$key], $type, $this->itemPreview, $from, $to) ?? [];
+    }
+
+    /**
+     * An item value as it is shown: what Redis sent of it, and whether that
+     * is all of it.
      *
      * @return array{value: string|array{'$b64': string}, truncated: bool, format: string}
      */
-    private function preview(string $value): array
+    private function preview(string $shown, bool $truncated): array
     {
-        $truncated = strlen($value) > $this->itemPreview;
-        $shown = $truncated ? substr($value, 0, $this->itemPreview) : $value;
-
         return [
             'value' => Codec::encode($shown),
             'truncated' => $truncated,
-            'format' => $this->formatter->describe($shown, ! $truncated)['format'],
+            'format' => $this->formatter->format($shown, ! $truncated),
         ];
     }
 
     private function listScript(string $key, int $index, string $expectedHash, string $mode, string $value): void
     {
         try {
-            $this->client->call('EVAL', self::LIST_SCRIPT, 1, $key, $index, $expectedHash, $mode, $value);
+            $this->client->script(self::LIST_SCRIPT, [$key], $index, $expectedHash, $mode, $value);
         } catch (UserError $e) {
             if (str_contains($e->getMessage(), 'STALE')) {
                 throw new UserError('The list changed since it was loaded. Refresh and try again.', 409);

@@ -56,7 +56,32 @@ final class Client
     }
 
     /**
+     * Run a Lua script by its hash, sending the source only when the server
+     * does not hold it yet: the key list asks for the same script on every
+     * page, and its text is longer than most of its replies.
+     *
+     * @param  list<string>  $keys
+     */
+    public function script(string $source, array $keys, string|int|float ...$arguments): mixed
+    {
+        try {
+            return $this->call('EVALSHA', sha1($source), count($keys), ...$keys, ...$arguments);
+        } catch (UserError $e) {
+            if (! str_starts_with($e->getMessage(), 'NOSCRIPT')) {
+                throw $e;
+            }
+
+            return $this->call('EVAL', $source, count($keys), ...$keys, ...$arguments);
+        }
+    }
+
+    /**
      * Run a batch of commands inside MULTI/EXEC and return their replies.
+     *
+     * The whole batch is sent in one round trip. Redis discards a transaction
+     * one of whose commands it refused to queue, and says only that it did;
+     * the batch is then sent again a command at a time, which nothing has
+     * been applied to prevent, to learn which command it was and why.
      *
      * @param  list<list<string|int|float>>  $commands
      * @return list<mixed>
@@ -67,6 +92,39 @@ final class Client
             return [];
         }
 
+        $this->redis->clearLastError();
+
+        try {
+            $this->redis->multi(Redis::PIPELINE);
+            $this->redis->rawCommand('MULTI');
+
+            foreach ($commands as $command) {
+                $this->redis->rawCommand(...array_map('strval', $command));
+            }
+
+            $this->redis->rawCommand('EXEC');
+
+            $sent = $this->redis->exec();
+        } catch (RedisException $e) {
+            if (str_starts_with($e->getMessage(), 'EXECABORT')) {
+                return $this->stepwise($commands);
+            }
+
+            throw new UserError('Redis connection error: '.$e->getMessage(), 502);
+        }
+
+        return $this->applied(is_array($sent) ? end($sent) : null);
+    }
+
+    /**
+     * The same transaction, a command per round trip, so that the command
+     * Redis refuses is the one whose error is reported.
+     *
+     * @param  list<list<string|int|float>>  $commands
+     * @return list<mixed>
+     */
+    private function stepwise(array $commands): array
+    {
         $this->call('MULTI');
 
         try {
@@ -80,8 +138,16 @@ final class Client
             throw $e;
         }
 
-        $replies = $this->call('EXEC');
+        return $this->applied($this->call('EXEC'));
+    }
 
+    /**
+     * The replies of an EXEC, or the error of the command that failed in it.
+     *
+     * @return list<mixed>
+     */
+    private function applied(mixed $replies): array
+    {
         if (! is_array($replies)) {
             throw new UserError('The change was not applied: the transaction was aborted.');
         }

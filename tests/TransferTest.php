@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ValkeySimply\Tests;
 
+use ValkeySimply\ExportLock;
 use ValkeySimply\Transfer;
 use ValkeySimply\UserError;
 
@@ -82,6 +83,82 @@ final class TransferTest extends TestCase
         proc_close($process);
 
         self::assertSame($snapshot, $this->snapshot());
+    }
+
+    public function testKeysTooLargeForOneReadAreExportedInChunksAndComeBackWhole(): void
+    {
+        $cli = trim((string) shell_exec('command -v redis-cli'));
+        $target = $this->redisTarget();
+
+        foreach ($cli === '' ? ['json'] : ['json', 'redis'] as $format) {
+            $this->redis->flushDB();
+            $this->redis->set('text', str_repeat("ten bytes\n", 150000));
+            $this->redis->set('binary', str_repeat("\x00\xff\"q\\", 300001));
+
+            for ($i = 0; $i < 1300; $i++) {
+                $this->redis->hSet('hash', 'field'.$i, 'value'.$i);
+                $this->redis->rPush('list', 'item'.$i);
+                $this->redis->sAdd('set', 'member'.$i);
+                $this->redis->zAdd('zset', $i / 4, 'member'.$i);
+                $this->redis->xAdd('stream', ($i + 1).'-0', ['n' => (string) $i]);
+            }
+
+            $before = $this->contents();
+            $file = $this->export($format);
+            $this->redis->flushDB();
+
+            if ($format === 'json') {
+                self::assertSame(7, $this->transfer->import($file, replace: false)['imported']);
+            } else {
+                $connection = $target['socket'] !== null
+                    ? '-s '.escapeshellarg($target['socket'])
+                    : '-h '.escapeshellarg($target['host']).' -p '.$target['port'];
+                $process = proc_open(sprintf('%s %s -n %d', $cli, $connection, $target['db']), [0 => ['pipe', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+                fwrite($pipes[0], $file);
+                fclose($pipes[0]);
+                proc_close($process);
+            }
+
+            self::assertTrue($before === $this->contents(), "The {$format} export did not bring every key back whole.");
+        }
+    }
+
+    public function testOnlyOneExportOfAnInstanceRunsAtATime(): void
+    {
+        $dir = self::tempDir().'/locks';
+        $first = new ExportLock($dir);
+        $second = new ExportLock($dir);
+
+        self::assertTrue($first->acquire('h42'));
+        self::assertTrue(! $second->acquire('h42'), 'A second export of the same instance must be refused.');
+        self::assertTrue($second->acquire('h43'), 'Another instance is not held back.');
+
+        $first->release();
+        self::assertTrue((new ExportLock($dir))->acquire('h42'));
+        self::assertThrows(UserError::class, fn () => $first->acquire('../h42'), 'Invalid target');
+    }
+
+    /**
+     * What every key holds, in an order that does not depend on encoding.
+     *
+     * @return array<string, mixed>
+     */
+    private function contents(): array
+    {
+        $hash = $this->redis->hGetAll('hash');
+        ksort($hash);
+        $set = $this->redis->sMembers('set');
+        sort($set);
+
+        return [
+            'text' => $this->redis->get('text'),
+            'binary' => $this->redis->get('binary'),
+            'hash' => $hash,
+            'list' => $this->redis->lRange('list', 0, -1),
+            'set' => $set,
+            'zset' => $this->redis->zRange('zset', 0, -1, true),
+            'stream' => $this->redis->xRange('stream', '-', '+'),
+        ];
     }
 
     /**

@@ -9,7 +9,7 @@ A small, self-hosted web UI for Redis and Valkey, built to sit next to a hosting
 - Export to JSON (re-importable) or a `redis-cli` script; import JSON, skipping or replacing existing keys
 - Server overview: memory, hit rate, evictions, keys per database
 - The URL records the search, type filter, database, open key and its page, so a reload lands on the same view, and every tab can work in a database of its own
-- No build step, no runtime dependencies: plain PHP 8.3+, phpredis, and a vendored copy of Alpine.js
+- No build step, no runtime dependencies: plain PHP 8.3+, phpredis, and a vendored copy of Alpine.js (its CSP build)
 
 ## Requirements
 
@@ -146,10 +146,11 @@ Without the binding, anyone given a link can open it, and whoever issued it can 
 - **Give each account an instance of its own, or an ACL user of its own.** With `VALKEY_SIMPLY_SOCKET`, each token's `target` picks an instance, and a session reaches that one only. Without it, every session connects to the same `VALKEY_SIMPLY_HOST`, and the ACL user in the token is all that keeps accounts apart: give each account its own user limited to its own keys (`~acct42:*` rather than `~*`). A session can switch to any database number on its instance, and `prefix` only filters the key list it opens on, so neither separates accounts.
 - The password is kept in the server-side session encrypted, under a key held only in a cookie of its own. The session file alone does not reveal it.
 - Over HTTPS the session cookies carry the `__Host-` prefix and no domain, so a site on a sibling subdomain (another account's, on a shared server) cannot plant a session in the user's browser.
+- The PHP-FPM pool is usually shared by every account on a server, so nothing holds a worker for long: one export of an instance runs at a time, an import is sent a batch of keys at a time, and a bulk delete works in short requests. Set `request_terminate_timeout` on the pool as a backstop (see [`examples/php-fpm.conf`](examples/php-fpm.conf)).
 - Nothing read from Redis is ever passed to `unserialize()`. Serialized PHP values are shown by reading the format itself, so nothing in them is instantiated.
 - Tokens are single-use, short-lived, bound to the browser that asked for them, and never logged by the app. Pages are sent with `Referrer-Policy: no-referrer`, so the token URL doesn't leak to other sites.
 - Every change needs the session's CSRF token. Sessions end after `VALKEY_SIMPLY_SESSION_IDLE_TIMEOUT` seconds of inactivity, or after `VALKEY_SIMPLY_SESSION_LIFETIME` seconds regardless of activity.
-- The Content-Security-Policy allows scripts only from this origin. Alpine.js needs `'unsafe-eval'` to evaluate its directives. No directive is ever built from Redis data, and values are only ever rendered as text.
+- The Content-Security-Policy allows scripts only from this origin and has no `'unsafe-eval'`: the bundled Alpine.js is its CSP build (`@alpinejs/csp`), which never turns a string into code. Values are only ever rendered as text.
 
 ## Development
 

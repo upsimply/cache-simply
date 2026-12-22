@@ -30,6 +30,10 @@ final class ApiTest extends TestCase
         }
 
         $this->session->signIn(['target' => 'test', 'user' => null, 'password' => null, 'db' => $target['db'], 'prefix' => null, 'label' => 'Test']);
+
+        // What the browser sends back on every later request: a session is
+        // only ever reopened for a request that carries its cookie.
+        $_COOKIE[session_name()] = session_id();
     }
 
     public function tearDown(): void
@@ -37,6 +41,8 @@ final class ApiTest extends TestCase
         if (session_status() === PHP_SESSION_ACTIVE) {
             session_destroy();
         }
+
+        unset($_COOKIE[session_name()]);
 
         parent::tearDown();
     }
@@ -62,6 +68,27 @@ final class ApiTest extends TestCase
 
         self::assertThrows(UserError::class, fn () => $this->api->handle('POST', 'scan', [], [], $csrf), 'Method');
         self::assertThrows(UserError::class, fn () => $this->api->handle('GET', 'delete', ['ids' => []], [], $csrf), 'Method');
+    }
+
+    public function testAnImportArrivesABatchOfKeysAtATime(): void
+    {
+        $csrf = $this->session->csrf();
+        $this->redis->set('kept', 'old');
+
+        $result = $this->api->handle('POST', 'import', [], ['mode' => 'skip', 'keys' => [
+            ['key' => 'kept', 'type' => 'string', 'ttl' => -1, 'value' => 'new'],
+            ['key' => 'added', 'type' => 'hash', 'ttl' => -1, 'value' => [['f', 'v']]],
+            'not an entry',
+        ]], $csrf);
+
+        self::assertSame(1, $result['imported']);
+        self::assertSame(1, $result['skipped']);
+        self::assertSame(1, count($result['failed']));
+        self::assertSame('old', $this->redis->get('kept'));
+        self::assertSame('v', $this->redis->hGet('added', 'f'));
+
+        self::assertThrows(UserError::class, fn () => $this->api->handle('POST', 'import', [], ['keys' => []], $csrf), 'between 1 and 5000');
+        self::assertThrows(UserError::class, fn () => $this->api->handle('POST', 'import', [], ['keys' => [[]]], null), 'session token');
     }
 
     public function testSignedOutSessionsAreRejected(): void

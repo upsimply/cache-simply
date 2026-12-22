@@ -167,6 +167,24 @@ final class UnitTest extends TestCase
         session_write_close();
     }
 
+    public function testAVisitorWithoutASessionCookieLeavesNoSessionFile(): void
+    {
+        $dir = self::tempDir();
+        $session = new Session(Config::fromArray($dir, ['session' => ['save_path' => $dir, 'secure' => false]]));
+
+        self::assertSame(null, $session->grant());
+        $session->signOut();
+
+        self::assertSame(PHP_SESSION_NONE, session_status());
+        self::assertSame([], glob($dir.'/*'));
+
+        $session->signIn(['target' => 'h42', 'user' => null, 'password' => null, 'db' => 0, 'prefix' => null, 'label' => 'Acme']);
+        session_write_close();
+
+        self::assertSame(1, count(glob($dir.'/sess_*') ?: []));
+        self::assertSame('1', ini_get('session.gc_probability'), 'Expired session files must be collected by PHP itself.');
+    }
+
     public function testSecureSessionCookiesCannotBeSetFromASiblingSubdomain(): void
     {
         $dir = self::tempDir();

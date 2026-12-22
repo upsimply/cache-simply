@@ -94,6 +94,8 @@ final class Config
                 'idle_timeout' => 1800,
                 'lifetime' => 28800,
             ],
+            // One lock file per instance, held while an export of it runs.
+            'lock_dir' => $root.'/storage/locks',
             'panel_url' => null,
             'title' => 'Valkey Simply',
             'limits' => [

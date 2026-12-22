@@ -34,8 +34,8 @@ done
 printf '%s\n' "$version" > "$app/VERSION"
 
 # Writable at runtime, empty in the archive.
-mkdir -p "$app/storage/sessions" "$app/storage/sso-tokens"
-chmod 700 "$app/storage/sessions" "$app/storage/sso-tokens"
+mkdir -p "$app/storage/sessions" "$app/storage/sso-tokens" "$app/storage/locks"
+chmod 700 "$app/storage/sessions" "$app/storage/sso-tokens" "$app/storage/locks"
 
 # Nothing from a developer's machine or git may ride along.
 find "$app" \( -name '.git*' -o -name '.DS_Store' -o -name '*.swp' \) -exec rm -rf {} +

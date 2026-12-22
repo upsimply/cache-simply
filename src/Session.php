@@ -34,6 +34,12 @@ final class Session
         ini_set('session.use_strict_mode', '1');
         ini_set('session.use_only_cookies', '1');
         ini_set('session.gc_maxlifetime', (string) $this->config->int('session.lifetime'));
+        // Debian and Ubuntu ship PHP with the collector off and sweep the
+        // stock session directory from cron instead, which never looks in a
+        // save path of the app's own. Left to that, no session file here
+        // would ever be removed.
+        ini_set('session.gc_probability', '1');
+        ini_set('session.gc_divisor', '100');
 
         $savePath = (string) $this->config->get('session.save_path');
 
@@ -91,6 +97,10 @@ final class Session
      */
     public function grant(mixed $db = null): ?array
     {
+        if (! $this->exists()) {
+            return null;
+        }
+
         $this->start();
 
         if (! isset($_SESSION['grant'], $_SESSION['created_at'], $_SESSION['seen_at'])) {
@@ -192,15 +202,36 @@ final class Session
 
     public function signOut(): void
     {
-        $this->start();
-        $_SESSION = [];
-        session_destroy();
+        if ($this->exists()) {
+            $this->start();
+            $_SESSION = [];
+            session_destroy();
 
-        if (! headers_sent()) {
-            setcookie(session_name(), '', [...$this->cookieOptions(), 'expires' => time() - 3600]);
+            if (! headers_sent()) {
+                setcookie(session_name(), '', [...$this->cookieOptions(), 'expires' => time() - 3600]);
+            }
         }
 
         $this->setKeyCookie('', time() - 3600);
+    }
+
+    /**
+     * Whether this request has a session to read: one already open, or a
+     * session cookie to open one with.
+     *
+     * Only signing in creates a session. Starting one for a visitor without
+     * a cookie would leave a file behind for every crawler and scanner that
+     * requests a page.
+     */
+    private function exists(): bool
+    {
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            return true;
+        }
+
+        $id = $_COOKIE[$this->cookieName()] ?? null;
+
+        return is_string($id) && $id !== '';
     }
 
     private function decrypt(string $secret): ?string

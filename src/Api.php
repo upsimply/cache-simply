@@ -180,6 +180,15 @@ final class Api
                     (float) $this->config->get('limits.bulk_budget'),
                 );
 
+            case 'import':
+                $entries = $body['keys'] ?? null;
+
+                if (! is_array($entries) || ! array_is_list($entries) || $entries === [] || count($entries) > 5000) {
+                    throw new UserError('Send between 1 and 5000 keys at a time.');
+                }
+
+                return (new Transfer($this->client($grant)))->importEntries($entries, ($body['mode'] ?? 'skip') === 'replace');
+
             default:
                 throw new UserError('Unknown action.', 404);
         }

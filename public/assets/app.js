@@ -23,6 +23,34 @@ document.addEventListener('alpine:init', () => {
         return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     };
 
+    // The newest export format this build reads, and how an import is cut
+    // up: a batch is closed at whichever of the two limits it reaches first.
+    const IMPORT_FORMAT_VERSION = 1;
+    const IMPORT_BATCH_KEYS = 500;
+    const IMPORT_BATCH_CHARACTERS = 2 * 1024 * 1024;
+
+    function* importBatches(entries) {
+        let batch = [];
+        let size = 0;
+
+        for (const entry of entries) {
+            const length = JSON.stringify(entry).length;
+
+            if (batch.length > 0 && (batch.length >= IMPORT_BATCH_KEYS || size + length > IMPORT_BATCH_CHARACTERS)) {
+                yield batch;
+                batch = [];
+                size = 0;
+            }
+
+            batch.push(entry);
+            size += length;
+        }
+
+        if (batch.length > 0) {
+            yield batch;
+        }
+    }
+
     Alpine.data('valkeySimply', () => ({
         csrf: document.querySelector('meta[name="csrf-token"]').content,
         session: { label: '', databases: 16, prefix: null },
@@ -749,22 +777,25 @@ document.addEventListener('alpine:init', () => {
         },
 
         exportIds(ids, format) {
-            const form = this.$refs.exportForm;
-            form.elements.csrf.value = this.csrf;
-            form.elements.ids.value = ids.join(',');
-            form.elements.format.value = format;
-            form.elements.db.value = String(this.db);
-            form.submit();
+            this.submitExport({ ids: ids.join(','), format });
         },
 
         exportMatching(format) {
-            const params = new URLSearchParams({ pattern: this.pattern, format, db: String(this.db) });
+            this.submitExport({ pattern: this.pattern, type: this.type, format });
+        },
 
-            if (this.type) {
-                params.set('type', this.type);
-            }
-
-            window.location.href = 'export.php?' + params.toString();
+        /**
+         * Exports are posted, with the CSRF token, and answered as a download.
+         */
+        submitExport({ ids = '', pattern = '', type = '', format }) {
+            const form = this.$refs.exportForm;
+            form.elements.csrf.value = this.csrf;
+            form.elements.ids.value = ids;
+            form.elements.pattern.value = pattern;
+            form.elements.type.value = type;
+            form.elements.format.value = format;
+            form.elements.db.value = String(this.db);
+            form.submit();
         },
 
         openImport() {
@@ -780,20 +811,48 @@ document.addEventListener('alpine:init', () => {
                 return;
             }
 
-            const data = new FormData();
-            data.append('file', file);
-            data.append('mode', this.form.mode);
-            data.append('db', String(this.db));
+            const mode = this.form.mode;
 
-            const result = await this.run(() => this.request('import.php', {
-                method: 'POST',
-                headers: { Accept: 'application/json', 'X-CSRF-Token': this.csrf },
-                body: data,
-            }), { name: 'import' });
+            // The file is read here and sent a batch of keys at a time: no
+            // request carries all of it, each one is short, and the count
+            // moves while it runs.
+            const result = await this.run(async () => {
+                let document = null;
+
+                try {
+                    document = JSON.parse(await file.text());
+                } catch {
+                    throw new Error('This file is not valid JSON.');
+                }
+
+                if (!document || document.format !== 'valkey-simply' || !Array.isArray(document.keys)) {
+                    throw new Error('This is not a Valkey Simply JSON export.');
+                }
+
+                if (Number(document.version || 0) > IMPORT_FORMAT_VERSION) {
+                    throw new Error('This export was made by a newer version of Valkey Simply.');
+                }
+
+                const total = { imported: 0, skipped: 0, failed: [] };
+
+                for (const batch of importBatches(document.keys)) {
+                    const part = await this.api('import', { body: { keys: batch, mode } });
+                    total.imported += part.imported;
+                    total.skipped += part.skipped;
+                    total.failed.push(...part.failed);
+                    this.importResult = { ...total, done: false };
+                }
+
+                return total;
+            }, { name: 'import' });
 
             if (result) {
-                this.importResult = result;
+                this.importResult = { ...result, done: true };
                 this.notify(`Imported ${result.imported.toLocaleString()} key${result.imported === 1 ? '' : 's'}.`);
+            }
+
+            // Whatever was imported before a failure is in the database too.
+            if (this.importResult) {
                 await Promise.all([this.search(), this.refreshDatabases()]);
             }
         },
@@ -803,6 +862,25 @@ document.addEventListener('alpine:init', () => {
         async openInfo() {
             this.showModal('info', 'Server');
             await this.refreshDatabases();
+        },
+
+        // The page's directives are read by Alpine's CSP build, which takes
+        // no arrow functions and no globals: anything of that kind is a
+        // method here, and the directive only calls it.
+
+        /**
+         * The databases the server overview lists: those holding keys, and
+         * the one being worked in.
+         */
+        infoDatabases() {
+            return this.info ? this.info.databases.filter((database) => database.keys || database.db === this.db) : [];
+        },
+
+        /**
+         * Whether a confirmation still waits for its phrase to be typed.
+         */
+        confirmationLocked() {
+            return Boolean(this.confirmation.phrase) && this.form.phrase !== this.confirmation.phrase;
         },
 
         infoRows() {

@@ -47,6 +47,27 @@ final class Formatter
     }
 
     /**
+     * What a value holds, without rendering it: a page of a collection names
+     * the format of every item and shows the readable version of none.
+     *
+     * @return 'json'|'serialized'|'text'|'binary'
+     */
+    public function format(string $bytes, bool $complete = true): string
+    {
+        if ($complete && $this->decodeSerialized && Serialized::decode($bytes) !== null) {
+            return 'serialized';
+        }
+
+        if (! Codec::isText($bytes)) {
+            return 'binary';
+        }
+
+        $trimmed = $complete ? ltrim($bytes) : '';
+
+        return $trimmed !== '' && ($trimmed[0] === '{' || $trimmed[0] === '[') && json_validate($bytes) ? 'json' : 'text';
+    }
+
+    /**
      * Decode a PHP-serialized value for display. It is read by
      * {@see Serialized}, never by unserialize(): values come from Redis, and
      * nothing in them is instantiated or trusted.

@@ -27,7 +27,7 @@ $asset = static fn (string $path): string => $path.'?v='.rawurlencode($version);
 <?php if ($grant !== null) { ?>
     <meta name="csrf-token" content="<?= $e($session->csrf()) ?>">
     <script src="<?= $e($asset('assets/app.js')) ?>" defer></script>
-    <script src="<?= $e($asset('assets/vendor/alpine.min.js')) ?>" defer></script>
+    <script src="<?= $e($asset('assets/vendor/alpine.csp.min.js')) ?>" defer></script>
 <?php } ?>
 </head>
 <body>
@@ -342,7 +342,7 @@ $asset = static fn (string $path): string => $path.'?v='.rawurlencode($version);
                 <p class="progress" x-show="confirmation.progress" x-text="confirmation.progress"></p>
                 <footer>
                     <button type="button" class="button" @click="closeModal()" :disabled="action === 'confirm'">Cancel</button>
-                    <button type="button" class="button danger-solid" :disabled="busy || (Boolean(confirmation.phrase) && form.phrase !== confirmation.phrase)" :class="{ 'is-loading': action === 'confirm' }" @click="runConfirmation()" x-text="confirmation.action || 'Delete'"></button>
+                    <button type="button" class="button danger-solid" :disabled="busy || confirmationLocked()" :class="{ 'is-loading': action === 'confirm' }" @click="runConfirmation()" x-text="confirmation.action || 'Delete'"></button>
                 </footer>
             </div>
 
@@ -379,7 +379,7 @@ $asset = static fn (string $path): string => $path.'?v='.rawurlencode($version);
                 <table class="items compact">
                     <thead><tr><th>Database</th><th class="num">Keys</th><th class="num">With TTL</th></tr></thead>
                     <tbody>
-                        <template x-for="database in (info ? info.databases.filter(d => d.keys || d.db === db) : [])" :key="database.db">
+                        <template x-for="database in infoDatabases()" :key="database.db">
                             <tr><td x-text="'db' + database.db"></td><td class="num" x-text="database.keys.toLocaleString()"></td><td class="num" x-text="database.expires.toLocaleString()"></td></tr>
                         </template>
                     </tbody>
@@ -391,6 +391,8 @@ $asset = static fn (string $path): string => $path.'?v='.rawurlencode($version);
     <form x-ref="exportForm" method="post" action="export.php" class="sr-only" aria-hidden="true">
         <input type="hidden" name="csrf" :value="csrf">
         <input type="hidden" name="ids">
+        <input type="hidden" name="pattern">
+        <input type="hidden" name="type">
         <input type="hidden" name="format">
         <input type="hidden" name="db">
     </form>

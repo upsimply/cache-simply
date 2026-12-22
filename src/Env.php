@@ -43,6 +43,7 @@ final class Env
         'VALKEY_SIMPLY_SESSION_SECURE' => ['session.secure', 'bool'],
         'VALKEY_SIMPLY_SESSION_IDLE_TIMEOUT' => ['session.idle_timeout', 'int'],
         'VALKEY_SIMPLY_SESSION_LIFETIME' => ['session.lifetime', 'int'],
+        'VALKEY_SIMPLY_LOCK_DIR' => ['lock_dir', 'string'],
         'VALKEY_SIMPLY_STRING_PREVIEW' => ['limits.string_preview', 'int'],
         'VALKEY_SIMPLY_ITEM_PREVIEW' => ['limits.item_preview', 'int'],
         'VALKEY_SIMPLY_SCAN_PAGE' => ['limits.scan_page', 'int'],

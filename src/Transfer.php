@@ -17,14 +17,25 @@ use Generator;
  *   (`redis-cli < export.redis`). Each key is deleted first, so replaying it
  *   restores the exported state instead of appending to what is there.
  *
- * Collections are read in chunks, and the file is written as it is read, so an
- * export never holds more than one key in memory.
+ * Collections and large strings are read in chunks, and the file is written as
+ * it is read, so an export never holds more than one chunk in memory.
  */
 final class Transfer
 {
     public const int FORMAT_VERSION = 1;
 
     private const int CHUNK = 500;
+
+    /**
+     * The longest string that is read and written in one piece.
+     */
+    private const int WHOLE_STRING = 1048576;
+
+    /**
+     * How much of a longer string is read at a time. A multiple of three, so
+     * that the base64 of each piece ends without padding.
+     */
+    private const int RANGE = 786432;
 
     public function __construct(private readonly Client $client) {}
 
@@ -75,19 +86,13 @@ final class Transfer
         }
 
         foreach ($keys as $key) {
-            $entry = $this->read($key);
+            $written = $format === 'json'
+                ? $this->writeJson($key, $count > 0 ? ",\n" : "\n", $write)
+                : $this->writeCommands($key, $write);
 
-            if ($entry === null) {
-                continue;
+            if ($written) {
+                $count++;
             }
-
-            if ($format === 'json') {
-                $write(($count > 0 ? ",\n" : "\n").$this->jsonEntry($entry));
-            } else {
-                $write($this->commands($entry));
-            }
-
-            $count++;
         }
 
         if ($format === 'json') {
@@ -98,29 +103,242 @@ final class Transfer
     }
 
     /**
-     * Read one key in full, or null if it vanished or is of an unsupported type.
+     * Write one key as a JSON entry, a chunk of its value at a time. False
+     * when the key vanished or is of a type that is not exported.
      *
-     * @return array{key: string, type: string, ttl: int, value: mixed}|null
+     * @param  callable(string): void  $write
      */
-    public function read(string $key): ?array
+    private function writeJson(string $key, string $separator, callable $write): bool
+    {
+        [$type, $ttl] = $this->describe($key);
+
+        if ($type === null) {
+            return false;
+        }
+
+        $head = sprintf('%s{"key":%s,"type":"%s","ttl":%d,"value":', $separator, self::json(Codec::encode($key)), $type, $ttl);
+
+        if ($type === 'string') {
+            return $this->writeJsonString($key, $head, $write);
+        }
+
+        $write($head.'[');
+        $first = true;
+
+        foreach ($this->chunks($key, $type) as $chunk) {
+            $items = match ($type) {
+                'hash' => array_map(static fn (array $pair): array => [Codec::encode($pair[0]), Codec::encode($pair[1])], $chunk),
+                'zset' => array_map(static fn (array $pair): array => [Codec::encode($pair[0]), $pair[1]], $chunk),
+                'stream' => array_map(static fn (array $item): array => [
+                    'id' => $item['id'],
+                    'fields' => array_map(static fn (array $pair): array => [Codec::encode($pair[0]), Codec::encode($pair[1])], $item['fields']),
+                ], $chunk),
+                default => array_map(Codec::encode(...), $chunk),
+            };
+
+            // The chunk as a JSON list, without its brackets.
+            $write(($first ? '' : ',').substr(self::json($items), 1, -1));
+            $first = false;
+        }
+
+        $write(']}');
+
+        return true;
+    }
+
+    /**
+     * @param  callable(string): void  $write
+     */
+    private function writeJsonString(string $key, string $head, callable $write): bool
+    {
+        if ((int) $this->client->call('STRLEN', $key) <= self::WHOLE_STRING) {
+            $value = $this->client->call('GET', $key);
+
+            if ($value === null) {
+                return false;
+            }
+
+            $write($head.self::json(Codec::encode((string) $value)).'}');
+
+            return true;
+        }
+
+        // Too large to hold several copies of: read in ranges and written as
+        // base64, which the import reads whatever the bytes are. Each range
+        // is a multiple of three bytes, so the pieces join into one encoding.
+        $write($head.'{"$b64":"');
+
+        foreach ($this->ranges($key) as $bytes) {
+            $write(base64_encode($bytes));
+        }
+
+        $write('"}}');
+
+        return true;
+    }
+
+    /**
+     * Write one key as redis-cli commands, a chunk of its value at a time.
+     *
+     * @param  callable(string): void  $write
+     */
+    private function writeCommands(string $key, callable $write): bool
+    {
+        [$type, $ttl] = $this->describe($key);
+
+        if ($type === null) {
+            return false;
+        }
+
+        if ($type === 'string') {
+            if ((int) $this->client->call('STRLEN', $key) <= self::WHOLE_STRING) {
+                $value = $this->client->call('GET', $key);
+
+                if ($value === null) {
+                    return false;
+                }
+
+                $write(self::line(['DEL', $key])."\n".self::line(['SET', $key, (string) $value])."\n");
+            } else {
+                $write(self::line(['DEL', $key])."\n".self::line(['SET', $key]).' "');
+
+                foreach ($this->ranges($key) as $bytes) {
+                    $write(self::escape($bytes));
+                }
+
+                $write("\"\n");
+            }
+        } else {
+            $write(self::line(['DEL', $key])."\n");
+            $command = ['hash' => 'HSET', 'list' => 'RPUSH', 'set' => 'SADD', 'zset' => 'ZADD', 'stream' => 'XADD'][$type];
+
+            foreach ($this->chunks($key, $type) as $chunk) {
+                $lines = '';
+
+                if ($type === 'stream') {
+                    foreach ($chunk as $item) {
+                        $lines .= self::line(['XADD', $key, $item['id'], ...array_merge(...$item['fields'])])."\n";
+                    }
+                } else {
+                    foreach (array_chunk($chunk, 100) as $part) {
+                        $arguments = match ($type) {
+                            'hash' => array_merge(...$part),
+                            'zset' => array_merge(...array_map(static fn (array $pair): array => [$pair[1], $pair[0]], $part)),
+                            default => $part,
+                        };
+
+                        $lines .= self::line([$command, $key, ...$arguments])."\n";
+                    }
+                }
+
+                $write($lines);
+            }
+        }
+
+        if ($ttl > 0) {
+            $write(self::line(['PEXPIRE', $key, (string) $ttl])."\n");
+        }
+
+        return true;
+    }
+
+    /**
+     * A key's type and remaining TTL in milliseconds, or nulls when it
+     * vanished or is of a type that is not exported.
+     *
+     * @return array{0: ?string, 1: int}
+     */
+    private function describe(string $key): array
     {
         $type = (string) $this->client->call('TYPE', $key);
 
-        $value = match ($type) {
-            'string' => $this->client->call('GET', $key),
-            'hash' => $this->pairs($this->scanAll('HSCAN', $key)),
-            'list' => $this->rangeAll('LRANGE', $key),
-            'set' => $this->scanAll('SSCAN', $key),
-            'zset' => $this->pairs($this->rangeAll('ZRANGE', $key, 'WITHSCORES')),
-            'stream' => $this->streamAll($key),
-            default => null,
-        };
+        return in_array($type, Keys::TYPES, true) ? [$type, (int) $this->client->call('PTTL', $key)] : [null, -2];
+    }
 
-        if ($value === null) {
-            return null;
+    /**
+     * A collection's elements, a chunk at a time, in the shape each type is
+     * exported in: values, [field, value] or [member, score] pairs, or
+     * stream entries.
+     *
+     * A *SCAN command may return an element more than once across calls.
+     * Duplicates are left in: replayed, a repeated HSET or SADD changes
+     * nothing, and weeding them out would mean holding the whole key.
+     *
+     * @return Generator<int, list<mixed>>
+     */
+    private function chunks(string $key, string $type): Generator
+    {
+        if ($type === 'hash' || $type === 'set') {
+            $cursor = '0';
+
+            do {
+                [$cursor, $batch] = $this->client->call($type === 'hash' ? 'HSCAN' : 'SSCAN', $key, $cursor, 'COUNT', self::CHUNK);
+                $batch = array_map('strval', $batch);
+
+                if ($batch !== []) {
+                    yield $type === 'hash' ? array_chunk($batch, 2) : $batch;
+                }
+            } while ($cursor !== '0');
+
+            return;
         }
 
-        return ['key' => $key, 'type' => $type, 'ttl' => (int) $this->client->call('PTTL', $key), 'value' => $value];
+        if ($type === 'list' || $type === 'zset') {
+            for ($start = 0; ; $start += self::CHUNK) {
+                $batch = $type === 'list'
+                    ? $this->client->call('LRANGE', $key, $start, $start + self::CHUNK - 1) ?? []
+                    : array_chunk($this->client->call('ZRANGE', $key, $start, $start + self::CHUNK - 1, 'WITHSCORES') ?? [], 2);
+
+                if ($batch !== []) {
+                    yield $type === 'list' ? array_map('strval', $batch) : array_map(static fn (array $pair): array => array_map('strval', $pair), $batch);
+                }
+
+                if (count($batch) < self::CHUNK) {
+                    return;
+                }
+            }
+        }
+
+        $start = '-';
+
+        do {
+            $batch = $this->client->call('XRANGE', $key, $start, '+', 'COUNT', self::CHUNK) ?? [];
+            $items = [];
+
+            foreach ($batch as [$id, $flat]) {
+                $items[] = ['id' => (string) $id, 'fields' => array_chunk(array_map('strval', $flat), 2)];
+            }
+
+            if ($items !== []) {
+                yield $items;
+                $start = '('.end($items)['id'];
+            }
+        } while (count($batch) === self::CHUNK);
+    }
+
+    /**
+     * A large string, a range at a time.
+     *
+     * @return Generator<int, string>
+     */
+    private function ranges(string $key): Generator
+    {
+        for ($start = 0; ; $start += self::RANGE) {
+            $bytes = (string) $this->client->call('GETRANGE', $key, $start, $start + self::RANGE - 1);
+
+            if ($bytes !== '') {
+                yield $bytes;
+            }
+
+            if (strlen($bytes) < self::RANGE) {
+                return;
+            }
+        }
+    }
+
+    private static function json(mixed $value): string
+    {
+        return (string) json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     }
 
     /**
@@ -141,10 +359,29 @@ final class Transfer
             throw new UserError('This export was made by a newer version of Valkey Simply.');
         }
 
+        return $this->importEntries($document['keys'], $replace);
+    }
+
+    /**
+     * Import the entries of a JSON export's "keys" list, or a part of it: a
+     * large file is sent a batch at a time, so no request holds all of it.
+     *
+     * @param  array<mixed>  $entries
+     * @param  bool  $replace  overwrite keys that exist; otherwise they are skipped
+     * @return array{imported: int, skipped: int, failed: list<array{key: string, error: string}>}
+     */
+    public function importEntries(array $entries, bool $replace): array
+    {
         $result = ['imported' => 0, 'skipped' => 0, 'failed' => []];
 
-        foreach ($document['keys'] as $entry) {
-            $label = is_array($entry) && isset($entry['key']) ? Codec::display($this->safeDecode($entry['key'])) : '?';
+        foreach ($entries as $entry) {
+            if (! is_array($entry)) {
+                $result['failed'][] = ['key' => '?', 'error' => 'Malformed entry.'];
+
+                continue;
+            }
+
+            $label = isset($entry['key']) ? Codec::display($this->safeDecode($entry['key'])) : '?';
 
             try {
                 $key = Codec::decode($entry['key'] ?? null);
@@ -184,7 +421,9 @@ final class Transfer
             throw new UserError('Malformed value.');
         }
 
-        $commands = [['DEL', $key]];
+        // UNLINK frees a large key off the main thread; DEL would hold every
+        // other client up for as long as that takes.
+        $commands = [['UNLINK', $key]];
 
         if ($type === 'string') {
             $commands[] = ['SET', $key, Codec::decode($value)];
@@ -222,65 +461,6 @@ final class Transfer
     }
 
     /**
-     * @param  array{key: string, type: string, ttl: int, value: mixed}  $entry
-     */
-    private function jsonEntry(array $entry): string
-    {
-        $value = match ($entry['type']) {
-            'string' => Codec::encode($entry['value']),
-            'hash' => array_map(static fn (array $pair): array => [Codec::encode($pair[0]), Codec::encode($pair[1])], $entry['value']),
-            'zset' => array_map(static fn (array $pair): array => [Codec::encode($pair[0]), $pair[1]], $entry['value']),
-            'stream' => array_map(static fn (array $item): array => [
-                'id' => $item['id'],
-                'fields' => array_map(static fn (array $pair): array => [Codec::encode($pair[0]), Codec::encode($pair[1])], $item['fields']),
-            ], $entry['value']),
-            default => array_map(Codec::encode(...), $entry['value']),
-        };
-
-        return (string) json_encode([
-            'key' => Codec::encode($entry['key']),
-            'type' => $entry['type'],
-            'ttl' => $entry['ttl'],
-            'value' => $value,
-        ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-    }
-
-    /**
-     * @param  array{key: string, type: string, ttl: int, value: mixed}  $entry
-     */
-    private function commands(array $entry): string
-    {
-        $key = $entry['key'];
-        $lines = [self::line(['DEL', $key])];
-
-        if ($entry['type'] === 'string') {
-            $lines[] = self::line(['SET', $key, $entry['value']]);
-        } elseif ($entry['type'] === 'stream') {
-            foreach ($entry['value'] as $item) {
-                $lines[] = self::line(['XADD', $key, $item['id'], ...array_merge(...$item['fields'])]);
-            }
-        } else {
-            $command = ['hash' => 'HSET', 'list' => 'RPUSH', 'set' => 'SADD', 'zset' => 'ZADD'][$entry['type']];
-
-            foreach (array_chunk($entry['value'], 100) as $chunk) {
-                $arguments = match ($entry['type']) {
-                    'hash' => array_merge(...$chunk),
-                    'zset' => array_merge(...array_map(static fn (array $pair): array => [$pair[1], $pair[0]], $chunk)),
-                    default => $chunk,
-                };
-
-                $lines[] = self::line([$command, $key, ...$arguments]);
-            }
-        }
-
-        if ($entry['ttl'] > 0) {
-            $lines[] = self::line(['PEXPIRE', $key, (string) $entry['ttl']]);
-        }
-
-        return implode("\n", $lines)."\n";
-    }
-
-    /**
      * One redis-cli command line, every argument double-quoted and escaped the
      * way redis-cli's own parser reads it back.
      *
@@ -288,110 +468,22 @@ final class Transfer
      */
     public static function line(array $arguments): string
     {
-        return implode(' ', array_map(static function (string $argument): string {
-            $quoted = '';
-
-            for ($i = 0, $n = strlen($argument); $i < $n; $i++) {
-                $byte = $argument[$i];
-                $code = ord($byte);
-
-                $quoted .= match (true) {
-                    $byte === '"' => '\\"',
-                    $byte === '\\' => '\\\\',
-                    $byte === "\n" => '\\n',
-                    $byte === "\r" => '\\r',
-                    $byte === "\t" => '\\t',
-                    $code < 0x20 || $code >= 0x7f => sprintf('\\x%02x', $code),
-                    default => $byte,
-                };
-            }
-
-            return '"'.$quoted.'"';
-        }, $arguments));
+        return implode(' ', array_map(static fn (string $argument): string => '"'.self::escape($argument).'"', $arguments));
     }
 
     /**
-     * Every element of a collection read with a *SCAN command.
-     *
-     * @return list<string>
+     * Bytes as they are written between redis-cli's double quotes.
      */
-    private function scanAll(string $command, string $key): array
+    private static function escape(string $bytes): string
     {
-        $cursor = '0';
-        $items = [];
-
-        do {
-            [$cursor, $batch] = $this->client->call($command, $key, $cursor, 'COUNT', self::CHUNK);
-            array_push($items, ...array_map('strval', $batch));
-        } while ($cursor !== '0');
-
-        if ($command === 'SSCAN') {
-            // SSCAN may return an element more than once across calls.
-            return array_values(array_unique($items));
-        }
-
-        return $items;
-    }
-
-    /**
-     * Every element of a list or sorted set, read in index ranges.
-     *
-     * @return list<string>
-     */
-    private function rangeAll(string $command, string $key, string ...$flags): array
-    {
-        $items = [];
-        $step = $flags === [] ? self::CHUNK : self::CHUNK * 2;
-
-        for ($start = 0; ; $start += self::CHUNK) {
-            $batch = $this->client->call($command, $key, $start, $start + self::CHUNK - 1, ...$flags) ?? [];
-            array_push($items, ...array_map('strval', $batch));
-
-            if (count($batch) < $step) {
-                return $items;
-            }
-        }
-    }
-
-    /**
-     * @return list<array{id: string, fields: list<array{0: string, 1: string}>}>
-     */
-    private function streamAll(string $key): array
-    {
-        $items = [];
-        $start = '-';
-
-        while (true) {
-            $batch = $this->client->call('XRANGE', $key, $start, '+', 'COUNT', self::CHUNK) ?? [];
-
-            foreach ($batch as [$id, $flat]) {
-                $items[] = ['id' => (string) $id, 'fields' => $this->pairs(array_map('strval', $flat))];
-            }
-
-            if (count($batch) < self::CHUNK) {
-                return $items;
-            }
-
-            $start = '('.end($batch)[0];
-        }
-    }
-
-    /**
-     * Pair up a flat [a, b, c, d] reply, de-duplicating by first element
-     * (HSCAN may repeat a field across calls).
-     *
-     * @param  list<string>  $flat
-     * @return list<array{0: string, 1: string}>
-     */
-    private function pairs(array $flat): array
-    {
-        $pairs = [];
-
-        for ($i = 0, $n = count($flat); $i + 1 < $n; $i += 2) {
-            $pairs[$flat[$i]] = [$flat[$i], $flat[$i + 1]];
-        }
-
-        return array_values($pairs);
+        return (string) preg_replace_callback('/["\\\\]|[^\x20-\x7e]/', static fn (array $match): string => match ($match[0]) {
+            '"' => '\\"',
+            '\\' => '\\\\',
+            "\n" => '\\n',
+            "\r" => '\\r',
+            "\t" => '\\t',
+            default => sprintf('\\x%02x', ord($match[0])),
+        }, $bytes);
     }
 
     /**

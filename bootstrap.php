@@ -39,8 +39,10 @@ if (is_file(__DIR__.'/vendor/autoload.php')) {
 /**
  * Headers every response carries: nothing may frame the app, the sign-on
  * token in the URL must never leak through a referrer, and scripts only load
- * from this origin. Alpine evaluates its directives with Function(), which is
- * what 'unsafe-eval' is for; no directive is ever built from Redis data.
+ * from this origin. Nothing is allowed to turn a string into code: the page
+ * runs on Alpine's CSP build (public/assets/vendor/alpine.csp.min.js), which
+ * reads its directives with a parser of its own, so a directive may hold no
+ * arrow function and name no global -- that goes in a method in app.js.
  */
 function valkey_simply_headers(): void
 {
@@ -48,7 +50,7 @@ function valkey_simply_headers(): void
     header('X-Content-Type-Options: nosniff');
     header('Referrer-Policy: no-referrer');
     header('Cache-Control: no-store');
-    header("Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    header("Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
 }
 
 // .env, config.php and storage/ live here, or in VALKEY_SIMPLY_HOME when the
