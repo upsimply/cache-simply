@@ -53,7 +53,7 @@ return [
      */
     'panel_url' => null,
 
-    'title' => 'Valkey Simply',
+    'title' => 'upsimply cache',
 
     'limits' => [
         // Bytes of a string value sent to the browser before it is truncated.

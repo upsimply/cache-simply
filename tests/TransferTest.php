@@ -56,7 +56,7 @@ final class TransferTest extends TestCase
 
         self::assertSame(1, $result['imported']);
         self::assertSame(['bad', 'weird'], array_column($result['failed'], 'key'));
-        self::assertThrows(UserError::class, fn () => $this->transfer->import('{"hello": 1}', false), 'not a Valkey Simply');
+        self::assertThrows(UserError::class, fn () => $this->transfer->import('{"hello": 1}', false), 'not a JSON export of keys');
     }
 
     public function testRedisCliExportReplaysToTheSameData(): void

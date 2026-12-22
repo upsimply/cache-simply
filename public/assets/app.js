@@ -1,14 +1,19 @@
 /*
- * Valkey Simply UI. Plain Alpine.js, no build step.
+ * Valkey Simply UI (upsimply cache). Plain Alpine.js, no build step.
  *
  * Values from the API are either a string (valid UTF-8) or {"$b64": "..."}
  * for binary data, and are sent back in the same shape.
  */
 document.addEventListener('alpine:init', () => {
-    const TTL_PRESETS = [['1 min', 60], ['1 hour', 3600], ['1 day', 86400], ['1 week', 604800], ['30 days', 2592000]];
+    const TTL_PRESETS = [['1 Minute', 60], ['1 Hour', 3600], ['1 Day', 86400], ['1 Week', 604800], ['30 Days', 2592000]];
+    const TYPE_NAMES = { string: 'String', hash: 'Hash', list: 'List', set: 'Set', zset: 'Sorted Set', stream: 'Stream' };
+    const FORMAT_NAMES = { json: 'JSON', serialized: 'PHP serialized', text: 'Text', binary: 'Binary' };
     const GLOB = /[*?[\]]/;
 
     const isBinary = (value) => value !== null && typeof value === 'object' && '$b64' in value;
+
+    // What held the keyboard before a dialog opened, to hand it back.
+    let focusBefore = null;
 
     const utf8ToBase64 = (text) => {
         const bytes = new TextEncoder().encode(text);
@@ -109,6 +114,8 @@ document.addEventListener('alpine:init', () => {
 
         async init() {
             const url = new URLSearchParams(window.location.search);
+
+            this.$watch('modal', (modal, before) => this.modalChanged(modal, before));
 
             try {
                 this.session = await this.api('session');
@@ -369,13 +376,61 @@ document.addEventListener('alpine:init', () => {
             }
         },
 
-        statusLine() {
-            const count = this.keys.length.toLocaleString();
-            return this.cursor === '0' ? `${count} key${this.keys.length === 1 ? '' : 's'}` : `${count}+ keys (scan in progress)`;
+        /**
+         * What the list holds, set side by side: how many keys are loaded,
+         * with a "+" while the scan has more to give.
+         */
+        keysStatus() {
+            const count = this.keys.length;
+            const parts = [this.cursor === '0' ? `${count.toLocaleString()} key${count === 1 ? '' : 's'}` : `${count.toLocaleString()}+ keys`];
+
+            if (this.appliedType !== '') {
+                parts.push(TYPE_NAMES[this.appliedType] || this.appliedType);
+            }
+
+            return parts;
+        },
+
+        /**
+         * The blank slate under an empty list: a search that found nothing can
+         * be cleared, and a database with nothing in it can be given a key.
+         */
+        emptyKeys() {
+            if (this.appliedQuery !== '' || this.appliedType !== '') {
+                return { title: 'No Keys Match', text: `Nothing in database ${this.db} matches ${this.pattern}${this.appliedType ? ' as a ' + (TYPE_NAMES[this.appliedType] || this.appliedType).toLowerCase() : ''}.`, action: 'Clear the Search', clears: true };
+            }
+
+            return { title: 'This Database Is Empty', text: `Database ${this.db} holds no keys yet.`, action: 'New Key', clears: false };
+        },
+
+        emptyKeysAction() {
+            if (this.emptyKeys().clears) {
+                this.clearSearch(true);
+            } else {
+                this.openCreate();
+            }
+        },
+
+        /**
+         * Empty the search, and with it the type filter when asked, and run it.
+         */
+        clearSearch(all = false) {
+            this.query = '';
+
+            if (all) {
+                this.type = '';
+            }
+
+            this.submitSearch();
+            this.$nextTick(() => this.$refs.search.focus());
         },
 
         toggleAll(checked) {
             this.selected = checked ? this.keys.map((key) => key.id) : [];
+        },
+
+        allSelected() {
+            return this.keys.length > 0 && this.selected.length === this.keys.length;
         },
 
         upsertListed(meta) {
@@ -591,8 +646,9 @@ document.addEventListener('alpine:init', () => {
                 this.form.readonly = true;
             }
 
-            const verb = item === null ? (type === 'list' ? 'Push value' : 'Add ' + this.itemNoun()) : (this.form.readonly ? 'View ' : 'Edit ') + this.itemNoun();
-            this.showModal('item', type === 'stream' ? 'Add stream entry' : verb);
+            const noun = this.itemNoun().replace(/^./, (letter) => letter.toUpperCase());
+            const verb = item === null ? (type === 'list' ? 'Push Value' : 'Add ' + noun) : (this.form.readonly ? 'View ' : 'Edit ') + noun;
+            this.showModal('item', type === 'stream' ? 'Add Stream Entry' : verb);
         },
 
         async saveItem() {
@@ -648,7 +704,8 @@ document.addEventListener('alpine:init', () => {
             }[type]();
 
             this.confirm({
-                message: `Delete this ${noun}?`,
+                title: `Delete the ${noun.replace(/^./, (letter) => letter.toUpperCase())}`,
+                message: `Delete this ${noun} from ${this.current.label}? This cannot be undone.`,
                 run: async () => {
                     await this.api(request[0], { body: request[1] });
                     this.notify(`Deleted the ${noun}.`);
@@ -661,8 +718,7 @@ document.addEventListener('alpine:init', () => {
 
         openCreate() {
             this.form = { key: this.pattern.endsWith('*') && !GLOB.test(this.pattern.slice(0, -1)) ? this.pattern.slice(0, -1) : '', type: 'string', field: '', member: '', score: '0', value: '', ttl: '' };
-            this.showModal('create', 'New key');
-            this.$nextTick(() => this.$refs.createKey.focus());
+            this.showModal('create', 'New Key');
         },
 
         async create() {
@@ -686,7 +742,7 @@ document.addEventListener('alpine:init', () => {
             }
 
             this.form = { key, overwrite: false };
-            this.showModal('rename', 'Rename key');
+            this.showModal('rename', 'Rename the Key');
         },
 
         async rename() {
@@ -705,7 +761,7 @@ document.addEventListener('alpine:init', () => {
 
         openTtl() {
             this.form = { ttl: this.current.ttl >= 0 ? Math.ceil(this.current.ttl / 1000) : '' };
-            this.showModal('ttl', 'Expiry');
+            this.showModal('ttl', 'Set an Expiry');
         },
 
         async saveTtl() {
@@ -724,6 +780,7 @@ document.addEventListener('alpine:init', () => {
         confirmDeleteCurrent() {
             const { id, label } = this.current;
             this.confirm({
+                title: 'Delete the Key',
                 message: `Delete the key “${label}”? This cannot be undone.`,
                 run: async () => {
                     await this.api('delete', { body: { ids: [id] } });
@@ -736,6 +793,7 @@ document.addEventListener('alpine:init', () => {
         confirmDeleteSelected() {
             const ids = [...this.selected];
             this.confirm({
+                title: ids.length === 1 ? 'Delete the Selected Key' : 'Delete the Selected Keys',
                 message: `Delete ${ids.length.toLocaleString()} selected key${ids.length === 1 ? '' : 's'}? This cannot be undone.`,
                 run: async () => {
                     const result = await this.api('delete', { body: { ids } });
@@ -749,9 +807,10 @@ document.addEventListener('alpine:init', () => {
             const pattern = this.pattern;
             const type = this.type;
             this.confirm({
-                message: `Delete every key in db${this.db} matching ${pattern}${type ? ` of type ${type}` : ''}? This cannot be undone.`,
-                phrase: pattern === '*' ? `delete all in db${this.db}` : 'delete',
-                action: 'Delete matching keys',
+                title: 'Delete the Matching Keys',
+                message: `Delete every key in database ${this.db} matching ${pattern}${type ? ` that is a ${(TYPE_NAMES[type] || type).toLowerCase()}` : ''}? This cannot be undone.`,
+                phrase: pattern === '*' ? `delete all in database ${this.db}` : 'delete',
+                action: 'Delete Matching Keys',
                 run: async () => {
                     let cursor = '0';
                     let deleted = 0;
@@ -801,7 +860,7 @@ document.addEventListener('alpine:init', () => {
         openImport() {
             this.form = { mode: 'skip' };
             this.importResult = null;
-            this.showModal('import', 'Import keys');
+            this.showModal('import', 'Import Keys');
         },
 
         async importFile() {
@@ -826,11 +885,11 @@ document.addEventListener('alpine:init', () => {
                 }
 
                 if (!document || document.format !== 'valkey-simply' || !Array.isArray(document.keys)) {
-                    throw new Error('This is not a Valkey Simply JSON export.');
+                    throw new Error('This file is not a JSON export of keys.');
                 }
 
                 if (Number(document.version || 0) > IMPORT_FORMAT_VERSION) {
-                    throw new Error('This export was made by a newer version of Valkey Simply.');
+                    throw new Error('This export was made by a newer version of this app.');
                 }
 
                 const total = { imported: 0, skipped: 0, failed: [] };
@@ -883,6 +942,32 @@ document.addEventListener('alpine:init', () => {
             return Boolean(this.confirmation.phrase) && this.form.phrase !== this.confirmation.phrase;
         },
 
+        /**
+         * The server and its version, as the account menu and the server
+         * dialog name it: Valkey reports a version of its own beside Redis's.
+         */
+        serverName() {
+            const fields = this.info && this.info.available ? this.info.fields : null;
+
+            if (!fields) {
+                return '';
+            }
+
+            if (fields.valkey_version) {
+                return `Valkey ${fields.valkey_version}`;
+            }
+
+            return fields.redis_version ? `Redis ${fields.redis_version}` : '';
+        },
+
+        keyCount(count) {
+            return count ? `${count.toLocaleString()} key${count === 1 ? '' : 's'}` : 'Empty';
+        },
+
+        isPreset(preset) {
+            return String(this.form.ttl) === String(preset[1]);
+        },
+
         infoRows() {
             if (!this.info || !this.info.available) {
                 return [];
@@ -896,15 +981,15 @@ document.addEventListener('alpine:init', () => {
                     ? `Valkey ${f.valkey_version} (${f.redis_mode || 'standalone'})`
                     : `Redis ${f.redis_version || '?'} (${f.redis_mode || 'standalone'})`],
                 ['Uptime', f.uptime_in_seconds ? this.ttlLong(Number(f.uptime_in_seconds) * 1000) : '—'],
-                ['Memory used', f.used_memory_human || '—'],
-                ['Peak memory', f.used_memory_peak_human || '—'],
-                ['Memory limit', Number(f.maxmemory || 0) > 0 ? `${f.maxmemory_human} (${f.maxmemory_policy})` : 'None'],
+                ['Memory Used', f.used_memory_human || '—'],
+                ['Peak Memory', f.used_memory_peak_human || '—'],
+                ['Memory Limit', Number(f.maxmemory || 0) > 0 ? `${f.maxmemory_human} (${f.maxmemory_policy})` : 'None'],
                 ['Fragmentation', f.mem_fragmentation_ratio || '—'],
                 ['Clients', f.connected_clients || '0'],
-                ['Ops/sec', f.instantaneous_ops_per_sec || '0'],
-                ['Hit rate', hits + misses > 0 ? `${((hits / (hits + misses)) * 100).toFixed(1)}%` : '—'],
-                ['Expired keys', Number(f.expired_keys || 0).toLocaleString()],
-                ['Evicted keys', Number(f.evicted_keys || 0).toLocaleString()],
+                ['Operations a Second', f.instantaneous_ops_per_sec || '0'],
+                ['Hit Rate', hits + misses > 0 ? `${((hits / (hits + misses)) * 100).toFixed(1)}%` : '—'],
+                ['Expired Keys', Number(f.expired_keys || 0).toLocaleString()],
+                ['Evicted Keys', Number(f.evicted_keys || 0).toLocaleString()],
             ];
 
             return rows;
@@ -918,11 +1003,10 @@ document.addEventListener('alpine:init', () => {
         },
 
         /**
-         * Close the open dialog, unless it is the one whose action is running:
-         * a confirmed delete or an import cannot be walked away from half way.
+         * Close the open dialog, unless it is the one whose action is running.
          */
         closeModal() {
-            if ((this.action === 'confirm' && this.modal === 'confirm') || (this.action === 'import' && this.modal === 'import')) {
+            if (this.modalLocked()) {
                 return;
             }
 
@@ -930,10 +1014,94 @@ document.addEventListener('alpine:init', () => {
             this.confirmation = {};
         },
 
+        /**
+         * A confirmed delete or an import cannot be walked away from half way.
+         */
+        modalLocked() {
+            return (this.action === 'confirm' && this.modal === 'confirm') || (this.action === 'import' && this.modal === 'import');
+        },
+
+        /**
+         * A dialog takes the keyboard when it opens, and gives it back to what
+         * opened it when it closes.
+         */
+        modalChanged(modal, before) {
+            if (modal) {
+                if (!before) {
+                    focusBefore = document.activeElement;
+                }
+
+                this.$nextTick(() => this.focusModal());
+            } else if (focusBefore) {
+                if (focusBefore.isConnected) {
+                    focusBefore.focus();
+                }
+
+                focusBefore = null;
+            }
+        },
+
+        /**
+         * Put the keyboard in the dialog's first field, or on the dialog when
+         * it has none: in the value, when a part of a key that is there
+         * already is edited. A touch screen gets the dialog, so that it does
+         * not raise its keyboard unasked.
+         */
+        focusModal() {
+            const modal = this.$refs.modal;
+
+            if (!this.modal) {
+                return;
+            }
+
+            const fields = this.modal === 'item' && this.form.original !== null && this.form.original !== undefined
+                ? 'textarea'
+                : 'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]), textarea, select';
+
+            const field = window.matchMedia('(hover: hover)').matches
+                ? [...modal.querySelectorAll(fields)].find((element) => element.offsetParent !== null && !element.disabled && !element.readOnly)
+                : null;
+
+            (field || modal).focus();
+
+            // A new key's name starts with the site's prefix, which is kept:
+            // the name is typed after it. Elsewhere what is there is replaced.
+            if (field && field.tagName === 'INPUT' && this.modal === 'create') {
+                field.setSelectionRange(field.value.length, field.value.length);
+            } else if (field && field.tagName === 'INPUT') {
+                field.select();
+            }
+        },
+
+        /**
+         * Tab stays inside the open dialog.
+         */
+        trapFocus(event) {
+            const modal = this.$refs.modal;
+            const stops = [...modal.querySelectorAll('button, input:not([type="hidden"]), select, textarea, a[href]')]
+                .filter((element) => element.offsetParent !== null && !element.disabled);
+
+            if (stops.length === 0) {
+                event.preventDefault();
+                return;
+            }
+
+            const first = stops[0];
+            const last = stops[stops.length - 1];
+
+            if (event.shiftKey && [first, modal].includes(document.activeElement)) {
+                event.preventDefault();
+                last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+                event.preventDefault();
+                first.focus();
+            }
+        },
+
         confirm(options) {
             this.confirmation = { progress: '', ...options };
             this.form = { phrase: '' };
-            this.showModal('confirm', options.title || 'Are you sure?');
+            this.showModal('confirm', options.title || 'Are You Sure?');
         },
 
         async runConfirmation() {
@@ -995,6 +1163,44 @@ document.addEventListener('alpine:init', () => {
 
         typeLabel(type) {
             return { string: 'str', hash: 'hash', list: 'list', set: 'set', zset: 'zset', stream: 'strm' }[type] || type;
+        },
+
+        typeName(type) {
+            return TYPE_NAMES[type] || type;
+        },
+
+        /**
+         * A key's name in the list. While the list keeps to the site's own
+         * prefix, every key starts with it, so the list leaves it out and the
+         * part that tells the keys apart has the room.
+         */
+        keyName(item) {
+            const prefix = this.session.prefix;
+
+            if (prefix && this.appliedQuery.startsWith(prefix) && item.label.startsWith(prefix) && item.label.length > prefix.length) {
+                return item.label.slice(prefix.length);
+            }
+
+            return item.label;
+        },
+
+        formatName(format) {
+            return FORMAT_NAMES[format] || format;
+        },
+
+        isCollection() {
+            return Boolean(this.current) && ['hash', 'list', 'set', 'zset', 'stream'].includes(this.current.type);
+        },
+
+        /**
+         * What the window's main button adds to the open collection.
+         */
+        addLabel() {
+            return { hash: 'Add Field', list: 'Push Value', set: 'Add Member', zset: 'Add Member', stream: 'Add Entry' }[this.current.type] || 'Add';
+        },
+
+        isBinaryValue(item) {
+            return isBinary(item.value !== undefined ? item.value : item.member);
         },
 
         lengthLabel(key) {

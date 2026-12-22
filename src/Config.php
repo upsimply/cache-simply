@@ -97,7 +97,7 @@ final class Config
             // One lock file per instance, held while an export of it runs.
             'lock_dir' => $root.'/storage/locks',
             'panel_url' => null,
-            'title' => 'Valkey Simply',
+            'title' => 'upsimply cache',
             'limits' => [
                 'string_preview' => 262144,
                 'item_preview' => 65536,

@@ -352,11 +352,11 @@ final class Transfer
         $document = json_decode($json, true, 512, JSON_BIGINT_AS_STRING);
 
         if (! is_array($document) || ($document['format'] ?? null) !== 'valkey-simply' || ! isset($document['keys']) || ! is_array($document['keys'])) {
-            throw new UserError('This is not a Valkey Simply JSON export.');
+            throw new UserError('This file is not a JSON export of keys.');
         }
 
         if ((int) ($document['version'] ?? 0) > self::FORMAT_VERSION) {
-            throw new UserError('This export was made by a newer version of Valkey Simply.');
+            throw new UserError('This export was made by a newer version of this app.');
         }
 
         return $this->importEntries($document['keys'], $replace);
