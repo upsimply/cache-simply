@@ -94,7 +94,7 @@ Most installs only need `.env`. The settings that matter:
 | `VALKEY_SIMPLY_TOKEN_TTL` | Seconds a token stays valid. Default 60. |
 | `VALKEY_SIMPLY_SSO_ISSUE_URL` | The panel page `sso.php?start` sends the browser to, for a token bound to it. See below. |
 | `VALKEY_SIMPLY_SSO_REQUIRE_BINDING` | `true` refuses tokens that are not bound to a browser. Default `false`. |
-| `VALKEY_SIMPLY_SSO_MAX_ATTEMPTS`, `VALKEY_SIMPLY_SSO_ATTEMPT_WINDOW` | Sign-on attempts that may fail from one address within the window before it is answered 429. Default 20 in 300 seconds; 0 switches the limit off. |
+| `VALKEY_SIMPLY_SSO_MAX_ATTEMPTS`, `VALKEY_SIMPLY_SSO_ATTEMPT_WINDOW` | Sign-on attempts that may fail from one address within the window before it is answered 429. Default 20 in 300 seconds; 0 switches the limit off. A browser that holds a sign-on proof and brings a token may still try it. |
 | `VALKEY_SIMPLY_PANEL_URL` | Linked from the signed-out page. |
 | `VALKEY_SIMPLY_SESSION_SECURE` | Keep `true` in production; `false` only for local HTTP. |
 | `VALKEY_SIMPLY_CONCURRENT_REQUESTS`, `VALKEY_SIMPLY_CONCURRENT_EXPORTS` | Requests one account may have running at once: the page's own short ones (default 3), and exports (default 1). One more is answered 429 with `Retry-After`; the page waits and sends it again. 0 switches a limit off. |
@@ -122,6 +122,7 @@ There is no login form. Your control panel authorises the user, writes a token f
         "db": 0,
         "prefix": "wp_abc:",
         "label": "example.com",
+        "account": "42",
         "binding": "<the binding it was sent>"
       }
       ```
@@ -133,6 +134,7 @@ There is no login form. Your control panel authorises the user, writes a token f
       | `db` | Database to open. |
       | `prefix` | Optional: open the key list filtered to keys starting with this. It is a starting filter, not a limit: see the security notes. |
       | `label` | Shown in the header. |
+      | `account` | Optional. `[A-Za-z0-9_.-]{1,64}`: the account's lasting identity in the panel, such as its id. When present, the session slot and the account's request limit go by it alone. A token whose `account` is malformed is refused. |
       | `binding` | The `binding` parameter, exactly as received. The token is then spent only by the browser holding the proof. |
 
 4. The panel redirects the browser to `https://redis.example.com/sso.php?token=<token>`. Never show the link or let it be copied.
@@ -148,7 +150,7 @@ Without the binding, anyone given a link can open it, and whoever issued it can 
 By default one install sits on the server whose instances it opens. A single install can instead sit in front of many servers, without being able to reach any of them over the network: something else (an SSH tunnel manager, say) opens a Unix socket per sign-on, and the token's `target` says which one.
 
 - Set `VALKEY_SIMPLY_SOCKET` to a path with a directory per sign-on, such as `/run/tunnels/valkey/{target}/valkey.sock`. A target is an identifier (`A-Z a-z 0-9 _ -`), never a path.
-- Set `VALKEY_SIMPLY_SESSION_SLOTS=true`, so a person with two accounts open has a session for each. Sessions then live under `/s/<slot>/`, and the web server strips that prefix before PHP sees the path (`rewrite "^/s/[0-9a-f]{16}/(.*)$" /$1 last;` in nginx, see [`examples/nginx.conf`](examples/nginx.conf)). The slot comes from the token's `user` and `label`, so give each account a label of its own. The same account opened again takes the place of its earlier session. With this on, a session whose socket is gone has ended, and is told to open the app again from the panel.
+- Set `VALKEY_SIMPLY_SESSION_SLOTS=true`, so a person with two accounts open has a session for each. Sessions then live under `/s/<slot>/`, and the web server strips that prefix before PHP sees the path (`rewrite "^/s/[0-9a-f]{16}/(.*)$" /$1 last;` in nginx, see [`examples/nginx.conf`](examples/nginx.conf)). The slot comes from the token's `account`, so send one with every token: the account's id in the panel. Without it the slot comes from the token's `user` and `label`, and two accounts with the same label would share a session. The same account opened again takes the place of its earlier session. With this on, a session whose socket is gone has ended, and is told to open the app again from the panel.
 - Set `VALKEY_SIMPLY_SSO_REQUIRE_BINDING=true`: with one hostname for every account, a sign-on link that worked in any browser would be worth stealing.
 - Give the pool at least a few more workers than one account can hold: by default 4 (`VALKEY_SIMPLY_CONCURRENT_REQUESTS` and one export). With a session per account, an account is its slot, so every sign-on of one account shares the same places, whatever its target.
 - Where the code is read-only, point everything that is written at a directory that is not: `VALKEY_SIMPLY_SESSION_PATH`, `VALKEY_SIMPLY_TOKEN_DIR`, `VALKEY_SIMPLY_SSO_THROTTLE_DIR` and `VALKEY_SIMPLY_LOCK_DIR`.
@@ -156,14 +158,14 @@ By default one install sits on the server whose instances it opens. A single ins
 
 ## Security notes
 
-- There is no password form and no other way in than a token the panel wrote: set `VALKEY_SIMPLY_SSO_REQUIRE_BINDING=true` and every sign-on also has to come from the browser the panel issued it to. An address whose sign-on attempts keep failing is turned away for a few minutes (`VALKEY_SIMPLY_SSO_MAX_ATTEMPTS`); the address is the one the web server reports, so behind a proxy of your own pass the client's on.
+- There is no password form and no other way in than a token the panel wrote: set `VALKEY_SIMPLY_SSO_REQUIRE_BINDING=true` and every sign-on also has to come from the browser the panel issued it to. An address whose sign-on attempts keep failing is turned away for a few minutes (`VALKEY_SIMPLY_SSO_MAX_ATTEMPTS`); the address is the one the web server reports, so behind a proxy of your own pass the client's on. A request another site makes the browser send (an image, a script) is refused and not counted, and a browser holding a sign-on proof may still try its token from an address that is held back, so the limit cannot be used to lock someone else out. It then no longer stops a client that sends a proof cookie of its own with every guess: put a request limit on `sso.php` in the web server as well (`limit_req` in nginx).
 - **Scope the Redis user.** The app never exposes a raw command console. Even so, give it an ACL user that cannot reconfigure the server, for example:
   `ACL SETUSER panel on >secret ~* &* +@all -@admin -@dangerous +info`
   That user can do everything this app does, but can't run `CONFIG`, `ACL`, `FLUSHALL`, `KEYS`, `DEBUG` or `SHUTDOWN`. Leave out `+info` and the server overview is hidden; the key browser works either way.
 - **Give each account an instance of its own, or an ACL user of its own.** With `VALKEY_SIMPLY_SOCKET`, each token's `target` picks an instance, and a session reaches that one only. Without it, every session connects to the same `VALKEY_SIMPLY_HOST`, and the ACL user in the token is all that keeps accounts apart: give each account its own user limited to its own keys (`~acct42:*` rather than `~*`). A session can switch to any database number on its instance, and `prefix` only filters the key list it opens on, so neither separates accounts.
 - The password is kept in the server-side session encrypted, under a key held only in a cookie of its own. The session file alone does not reveal it.
 - Over HTTPS the session cookies carry the `__Host-` prefix and no domain, so a site on a sibling subdomain (another account's, on a shared server) cannot plant a session in the user's browser.
-- The PHP-FPM pool is usually shared by every account on a server, so no account holds more than a few workers, or any of them for long: an account has one export running at a time, which ends after `VALKEY_SIMPLY_EXPORT_BUDGET` seconds wherever it got to, and three other requests (`VALKEY_SIMPLY_CONCURRENT_REQUESTS`), with one more answered 429 before it has done anything; an import is sent a batch of keys at a time, and a bulk delete works in short requests. An account is the session's slot where there is one per account, and otherwise the token's `target`, `user` and `label` together. The export's time is looked at between keys, so a single key that takes longer is still written whole. Set `request_terminate_timeout` on the pool as a backstop (see [`examples/php-fpm.conf`](examples/php-fpm.conf)).
+- The PHP-FPM pool is usually shared by every account on a server, so no account holds more than a few workers, or any of them for long: an account has one export running at a time, which ends after `VALKEY_SIMPLY_EXPORT_BUDGET` seconds wherever it got to, and three other requests (`VALKEY_SIMPLY_CONCURRENT_REQUESTS`), with one more answered 429 before it has done anything; an import is sent a batch of keys at a time, and a bulk delete works in short requests. An account is the session's slot where there is one per account, otherwise the token's `account`, and without one the token's `target`, `user` and `label` together. The export's time is looked at between keys, so a single key that takes longer is still written whole. Set `request_terminate_timeout` on the pool as a backstop (see [`examples/php-fpm.conf`](examples/php-fpm.conf)).
 - Nothing read from Redis is ever passed to `unserialize()`. Serialized PHP values are shown by reading the format itself, so nothing in them is instantiated.
 - Tokens are single-use, short-lived, bound to the browser that asked for them, and never logged by the app. Pages are sent with `Referrer-Policy: no-referrer`, so the token URL doesn't leak to other sites.
 - Every change needs the session's CSRF token. Sessions end after `VALKEY_SIMPLY_SESSION_IDLE_TIMEOUT` seconds of inactivity, or after `VALKEY_SIMPLY_SESSION_LIFETIME` seconds regardless of activity.

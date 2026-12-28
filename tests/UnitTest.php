@@ -119,7 +119,7 @@ final class UnitTest extends TestCase
         $store = new TokenStore($dir, 60);
         $grant = $store->consume($token);
 
-        self::assertSame(['target' => 'h42', 'user' => 'panel', 'password' => 'secret', 'db' => 2, 'prefix' => null, 'label' => 'Acme'], $grant);
+        self::assertSame(['target' => 'h42', 'user' => 'panel', 'password' => 'secret', 'db' => 2, 'prefix' => null, 'label' => 'Acme', 'account' => null], $grant);
         self::assertThrows(UserError::class, fn () => $store->consume($token), 'already been used');
         self::assertSame([], glob($dir.'/*'));
     }
@@ -225,6 +225,69 @@ final class UnitTest extends TestCase
 
         unset($_SERVER['REQUEST_URI']);
         session_name('ValkeySimplySession');
+    }
+
+    public function testATokenCarriesItsAccountAndAMalformedOneIsRefused(): void
+    {
+        $dir = self::tempDir();
+        $store = new TokenStore($dir, 60);
+        $issue = function (mixed $account) use ($dir): string {
+            $token = bin2hex(random_bytes(32));
+            file_put_contents($dir.'/'.$token, json_encode(['target' => 'h42', 'label' => 'Acme', 'account' => $account]));
+
+            return $token;
+        };
+
+        self::assertSame('hosting-42', $store->consume($issue('hosting-42'))['account']);
+        self::assertSame('a.b_C-9', $store->consume($issue('a.b_C-9'))['account']);
+        self::assertSame(null, $store->consume($issue(null))['account'], 'A token without an account is still good.');
+
+        foreach (['', 'a b', '../x', "42\n", str_repeat('a', 65), 42, ['42'], true] as $account) {
+            self::assertThrows(UserError::class, fn () => $store->consume($issue($account)), 'Invalid sign-on link.');
+        }
+
+        self::assertSame([], glob($dir.'/*'));
+    }
+
+    public function testTheAccountAloneDecidesTheSlotWhereTheGrantNamesOne(): void
+    {
+        $grant = fn (?string $account, string $label, string $user = 'default'): array => ['target' => 't', 'user' => $user, 'label' => $label, 'account' => $account];
+
+        // The panel sends one user for every account, and the label is the
+        // customer's to choose: two accounts may well share both.
+        self::assertTrue(Session::slotFor($grant('41', 'Shop')) !== Session::slotFor($grant('42', 'Shop')), 'Two accounts with one label must not share a slot.');
+        self::assertSame(Session::slotFor($grant('42', 'Shop')), Session::slotFor($grant('42', 'Renamed', 'other')), 'A renamed account keeps its slot.');
+        self::assertTrue(preg_match('/^[a-f0-9]{16}$/', Session::slotFor($grant('42', 'Shop'))) === 1);
+
+        // Without an account the user and the label decide, as before.
+        self::assertSame(substr(hash('sha256', "default\nShop"), 0, 16), Session::slotFor($grant(null, 'Shop')));
+        self::assertSame(Session::slotFor(['user' => 'default', 'label' => 'Shop']), Session::slotFor($grant(null, 'Shop')));
+        self::assertTrue(Session::slotFor($grant(null, 'Shop')) !== Session::slotFor($grant('Shop', 'Shop')));
+        self::assertTrue(Session::slotFor(['user' => 'account', 'label' => '42']) !== Session::slotFor($grant('42', 'Shop')));
+
+        // The limit follows: the account alone, whatever the target.
+        $dir = self::tempDir();
+        $session = new Session(Config::fromArray($dir, ['session' => ['save_path' => $dir]]));
+
+        self::assertSame($session->account($grant('42', 'Shop')), $session->account([...$grant('42', 'Renamed'), 'target' => 'elsewhere']));
+        self::assertTrue($session->account($grant('41', 'Shop')) !== $session->account($grant('42', 'Shop')));
+        self::assertTrue($session->account($grant(null, 'Shop')) !== $session->account([...$grant(null, 'Shop'), 'target' => 'elsewhere']));
+    }
+
+    public function testTheAccountIsKeptInTheSession(): void
+    {
+        $dir = self::tempDir();
+        $session = new Session(Config::fromArray($dir, ['session' => ['save_path' => $dir, 'secure' => false]]));
+
+        $session->signIn(['target' => 'h42', 'user' => null, 'password' => null, 'db' => 0, 'prefix' => null, 'label' => 'Acme', 'account' => '42']);
+        self::assertSame('42', $session->grant()['account'] ?? null);
+
+        // A session from before grants named an account reads as having none.
+        unset($_SESSION['grant']['account']);
+        self::assertTrue(array_key_exists('account', $session->grant() ?? []));
+        self::assertSame(null, $session->grant()['account']);
+
+        $session->signOut();
     }
 
     public function testASessionEndsOnceItsSocketIsGoneWhereTheInstanceServesMany(): void
@@ -466,6 +529,84 @@ final class UnitTest extends TestCase
         $off->hit('203.0.113.7');
         self::assertSame(null, $off->retryAfter('203.0.113.7'));
         self::assertTrue(! is_dir(dirname($dir).'/off') || glob(dirname($dir).'/off/*') === []);
+    }
+
+    public function testAnIpv4AddressWrittenAsIpv6IsThatIpv4Address(): void
+    {
+        self::assertSame(SignOnThrottle::key('192.0.2.1'), SignOnThrottle::key('::ffff:192.0.2.1'));
+        self::assertSame(SignOnThrottle::key('192.0.2.1'), SignOnThrottle::key('::ffff:c000:201'));
+        self::assertTrue(SignOnThrottle::key('::ffff:192.0.2.1') !== SignOnThrottle::key('::ffff:203.0.113.99'), 'Two IPv4 addresses must not be counted as one network.');
+        self::assertTrue(SignOnThrottle::key('::ffff:192.0.2.1') !== SignOnThrottle::key('::1'));
+
+        $throttle = new SignOnThrottle(self::tempDir().'/throttle', 1, 60);
+        $throttle->hit('::ffff:192.0.2.1', 1_800_000_000);
+
+        self::assertTrue($throttle->retryAfter('192.0.2.1', 1_800_000_000) !== null);
+        self::assertSame(null, $throttle->retryAfter('::ffff:203.0.113.99', 1_800_000_000));
+        self::assertSame(null, $throttle->retryAfter('::1', 1_800_000_000));
+    }
+
+    public function testARequestAnotherSiteMadeTheBrowserSendIsToldFromANavigation(): void
+    {
+        // An image or a fetch on someone else's page.
+        self::assertTrue(SignOnThrottle::foreignSubrequest('cross-site', 'no-cors'));
+        self::assertTrue(SignOnThrottle::foreignSubrequest('cross-site', 'cors'));
+        self::assertTrue(SignOnThrottle::foreignSubrequest('Cross-Site', null));
+
+        // Coming from the panel, the address bar, this site, or an old browser.
+        self::assertTrue(! SignOnThrottle::foreignSubrequest('cross-site', 'navigate'));
+        self::assertTrue(! SignOnThrottle::foreignSubrequest('none', 'navigate'));
+        self::assertTrue(! SignOnThrottle::foreignSubrequest('same-origin', 'cors'));
+        self::assertTrue(! SignOnThrottle::foreignSubrequest('same-site', 'no-cors'));
+        self::assertTrue(! SignOnThrottle::foreignSubrequest(null, null));
+        self::assertTrue(! SignOnThrottle::foreignSubrequest(['cross-site'], 'no-cors'));
+    }
+
+    public function testOnlyOneSignOnInSoManySweepsTheDirectories(): void
+    {
+        self::assertTrue(SignOnThrottle::sweepDue(20, 1));
+
+        foreach (range(2, 20) as $roll) {
+            self::assertTrue(! SignOnThrottle::sweepDue(20, $roll));
+        }
+
+        self::assertTrue(SignOnThrottle::sweepDue(1));
+        self::assertTrue(SignOnThrottle::sweepDue(0));
+
+        $swept = 0;
+
+        for ($i = 0; $i < 2000; $i++) {
+            $swept += (int) SignOnThrottle::sweepDue();
+        }
+
+        self::assertTrue($swept > 0 && $swept < 400, 'Swept '.$swept.' times in 2000.');
+    }
+
+    public function testATokenIsWellFormedByItsShapeAlone(): void
+    {
+        self::assertTrue(TokenStore::wellFormed(str_repeat('a', 32)));
+        self::assertTrue(TokenStore::wellFormed(bin2hex(random_bytes(64))));
+
+        foreach (['', 'abc', str_repeat('a', 31), str_repeat('a', 129), str_repeat('g', 64), str_repeat('A', 64), '../'.str_repeat('a', 40), str_repeat('a', 64)."\n"] as $token) {
+            self::assertTrue(! TokenStore::wellFormed($token), 'Not a token: '.json_encode($token));
+        }
+    }
+
+    public function testAConnectionFailsWhenThePasswordOrTheDatabaseIsNotAccepted(): void
+    {
+        $connection = new Connection($this->redisConfig());
+        $target = $this->redisTarget();
+        $grant = ['target' => 'test', 'user' => null, 'password' => null, 'db' => $target['db']];
+
+        self::assertTrue($connection->open($grant)->ping() !== false);
+
+        // The server answers an error, which must not leave a session
+        // working in database 0.
+        $e = self::assertThrows(UserError::class, fn () => $connection->open([...$grant, 'db' => 99999]), 'Could not connect to Redis');
+        self::assertSame(503, $e->status);
+
+        $e = self::assertThrows(UserError::class, fn () => $connection->open([...$grant, 'user' => 'nobody-'.bin2hex(random_bytes(4)), 'password' => 'wrong']), 'Could not connect to Redis');
+        self::assertSame(503, $e->status);
     }
 
     public function testExpiredTokenIsRejectedAndRemoved(): void

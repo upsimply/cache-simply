@@ -14,9 +14,20 @@ namespace ValkeySimply;
  * Only failures are counted, per address, in a file of its own: the times of
  * the recent ones. An IPv6 client is counted by its /64, which is what one
  * customer line is given. Nothing is recorded for a sign-on that works.
+ *
+ * It must not become a way to lock other people out. A page on another site
+ * can make a visitor's browser request sso.php, so such requests are refused
+ * without being counted ({@see foreignSubrequest()}); and an address that is
+ * held back may still try a token its browser was given a proof for, which
+ * sso.php decides.
  */
 final class SignOnThrottle
 {
+    /**
+     * A sign-on in this many sweeps the directories that collect files.
+     */
+    public const int SWEEP_ONE_IN = 20;
+
     /**
      * @param  int  $maxAttempts  failures allowed in the window; 0 switches the limiter off
      * @param  int  $window  seconds a failure is remembered for
@@ -110,13 +121,44 @@ final class SignOnThrottle
     }
 
     /**
-     * What an address is counted under: itself, or its /64 for IPv6.
+     * Whether another site made the browser send this request, other than by
+     * taking it there: an image, a frame's script, a fetch.
+     *
+     * Coming from the panel is a navigation from another site, and stays
+     * allowed. A browser too old to send the headers is let through.
+     *
+     * @param  mixed  $site  the Sec-Fetch-Site header
+     * @param  mixed  $mode  the Sec-Fetch-Mode header
+     */
+    public static function foreignSubrequest(mixed $site, mixed $mode): bool
+    {
+        return is_string($site) && strtolower(trim($site)) === 'cross-site'
+            && ! (is_string($mode) && strtolower(trim($mode)) === 'navigate');
+    }
+
+    /**
+     * Whether this request is the one that sweeps: one in so many, so that
+     * listing the directories is not something every request can ask for.
+     *
+     * @param  ?int  $roll  a number from 1 to $oneIn in place of a random one
+     */
+    public static function sweepDue(int $oneIn = self::SWEEP_ONE_IN, ?int $roll = null): bool
+    {
+        return $oneIn <= 1 || ($roll ?? random_int(1, $oneIn)) === 1;
+    }
+
+    /**
+     * What an address is counted under: itself, or its /64 for IPv6. An IPv4
+     * address written as IPv6 (::ffff:a.b.c.d) is that IPv4 address, or
+     * every one of them would be counted as one network.
      */
     public static function key(string $address): string
     {
         $packed = @inet_pton($address);
 
-        if ($packed !== false && strlen($packed) === 16) {
+        if ($packed !== false && strlen($packed) === 16 && str_starts_with($packed, str_repeat("\0", 10)."\xff\xff")) {
+            $address = (string) inet_ntop(substr($packed, 12));
+        } elseif ($packed !== false && strlen($packed) === 16) {
             $address = (string) inet_ntop(substr($packed, 0, 8).str_repeat("\0", 8)).'/64';
         }
 

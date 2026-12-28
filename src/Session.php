@@ -52,14 +52,25 @@ final class Session
      * The slot a grant's session lives in: the same account opened again
      * takes the place of its earlier session, another account gets its own.
      *
-     * The label tells accounts apart here. The target does not where it is
-     * made anew for every sign-on, and the user is often the same everywhere.
+     * The grant's account tells accounts apart, where the panel names one:
+     * it is the account's lasting identity, and nothing else is looked at.
+     * Without one the user and the label do. The label is a name the
+     * customer chooses, so two accounts given the same one would share a
+     * slot: a panel in front of many accounts has to send the account. The
+     * target does not tell them apart where it is made anew for every
+     * sign-on.
      *
-     * @param  array{user: ?string, label: string}  $grant
+     * @param  array{user: ?string, label: string, account?: ?string}  $grant
      */
     public static function slotFor(array $grant): string
     {
-        return substr(hash('sha256', ($grant['user'] ?? '')."\n".$grant['label']), 0, 16);
+        $account = $grant['account'] ?? null;
+
+        // The NUL bytes keep an account apart from every user and label a
+        // grant without one could carry.
+        return substr(hash('sha256', $account !== null
+            ? "\0account\0".$account
+            : ($grant['user'] ?? '')."\n".$grant['label']), 0, 16);
     }
 
     public function slot(): ?string
@@ -73,15 +84,24 @@ final class Session
      * shares it.
      *
      * With a session per account that is the session's slot, and never the
-     * target, which is then made anew for every sign-on. Without, a target
-     * is an instance's lasting name, and it tells accounts apart together
-     * with the user and the label.
+     * target, which is then made anew for every sign-on. Without, it is the
+     * account the grant names, alone. A grant that names none is told apart
+     * by its target, an instance's lasting name there, together with the
+     * user and the label.
      *
-     * @param  array{target: string, user: ?string, label: string}  $grant
+     * @param  array{target: string, user: ?string, label: string, account?: ?string}  $grant
      */
     public function account(array $grant): string
     {
-        return $this->slot ?? substr(hash('sha256', $grant['target']."\n".($grant['user'] ?? '')."\n".$grant['label']), 0, 16);
+        if ($this->slot !== null) {
+            return $this->slot;
+        }
+
+        if (($grant['account'] ?? null) !== null) {
+            return self::slotFor($grant);
+        }
+
+        return substr(hash('sha256', $grant['target']."\n".($grant['user'] ?? '')."\n".$grant['label']), 0, 16);
     }
 
     public function start(): void
@@ -115,7 +135,7 @@ final class Session
     /**
      * Replace whatever session this browser had with one for the given grant.
      *
-     * @param  array{target: string, user: ?string, password: ?string, db: int, prefix: ?string, label: string}  $grant
+     * @param  array{target: string, user: ?string, password: ?string, db: int, prefix: ?string, label: string, account: ?string}  $grant
      */
     public function signIn(array $grant): void
     {
@@ -152,7 +172,7 @@ final class Session
      * database a tab is on, so two tabs on two databases do not switch each
      * other's. Without one, the database the sign-on opened is used.
      *
-     * @return array{target: string, user: ?string, password: ?string, db: int, prefix: ?string, label: string}|null
+     * @return array{target: string, user: ?string, password: ?string, db: int, prefix: ?string, label: string, account: ?string}|null
      */
     public function grant(mixed $db = null): ?array
     {
@@ -176,6 +196,8 @@ final class Session
         }
 
         $grant = $_SESSION['grant'];
+        // A session opened before grants named an account has none.
+        $grant['account'] ??= null;
 
         if ($_SESSION['secret'] !== null) {
             $password = $this->decrypt((string) $_SESSION['secret']);
