@@ -36,7 +36,7 @@ try {
 if ($grant === null || ! $session->verifyCsrf($_POST['csrf'] ?? null)) {
     http_response_code($grant === null ? 401 : 419);
     header('Content-Type: text/plain; charset=utf-8');
-    exit($grant === null ? 'Your session has ended. Open Valkey Simply again from your control panel.' : 'Your session token is out of date. Reload the page.');
+    exit($grant === null ? 'Your session has ended. Open the cache again from your control panel.' : 'Your session token is out of date. Reload the page.');
 }
 
 $session->release();

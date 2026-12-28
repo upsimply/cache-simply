@@ -32,7 +32,7 @@ final class Connection
             // Once it has been taken away, whatever opened it has ended the
             // session, and there is nothing to wait on a connection for.
             if ($socket !== null && (bool) $this->config->get('session.slots') && ! file_exists($socket)) {
-                throw new UserError('Your session has ended. Open Valkey Simply again from your control panel.', 401);
+                throw new UserError('Your session has ended. Open the cache again from your control panel.', 401);
             }
 
             $socket !== null
