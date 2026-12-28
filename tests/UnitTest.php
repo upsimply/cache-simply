@@ -167,6 +167,75 @@ final class UnitTest extends TestCase
         session_write_close();
     }
 
+    public function testEachAccountKeepsItsOwnSessionWhereTheInstanceServesMany(): void
+    {
+        $dir = self::tempDir();
+        $config = Config::fromArray($dir, ['session' => ['save_path' => $dir, 'secure' => false, 'slots' => true]]);
+        $grant = fn (string $label, string $target): array => ['target' => $target, 'user' => 'default', 'password' => 'secret-'.$label, 'db' => 0, 'prefix' => null, 'label' => $label];
+
+        $acme = Session::slotFor($grant('Acme', 'aaaa'));
+        $globex = Session::slotFor($grant('Globex', 'bbbb'));
+
+        self::assertTrue(preg_match('/^[a-f0-9]{16}$/', $acme) === 1);
+        self::assertTrue($acme !== $globex, 'Two accounts must not share a slot.');
+        self::assertSame($acme, Session::slotFor($grant('Acme', 'cccc')), 'The same account opened again takes its earlier slot.');
+
+        (new Session($config, $acme))->signIn($grant('Acme', 'aaaa'));
+        session_write_close();
+        $_COOKIE['ValkeySimplySession-'.$acme] = session_id();
+
+        // One process stands in for two requests here, and PHP would carry
+        // the first request's session id into the second.
+        session_id(session_create_id());
+
+        (new Session($config, $globex))->signIn($grant('Globex', 'bbbb'));
+        session_write_close();
+        $_COOKIE['ValkeySimplySession-'.$globex] = session_id();
+
+        self::assertTrue(isset($_COOKIE['ValkeySimplySession-'.$acme], $_COOKIE['ValkeySimplySessionKey-'.$acme]));
+        self::assertTrue(isset($_COOKIE['ValkeySimplySession-'.$globex], $_COOKIE['ValkeySimplySessionKey-'.$globex]));
+
+        // Each path reads its own session, and a path with no slot reads none.
+        foreach ([[$acme, 'aaaa', 'secret-Acme'], [$globex, 'bbbb', 'secret-Globex']] as [$slot, $target, $password]) {
+            $_SERVER['REQUEST_URI'] = '/s/'.$slot.'/api.php';
+            $_SESSION = [];
+            session_id($_COOKIE['ValkeySimplySession-'.$slot]);
+            $session = Session::forRequest($config);
+
+            self::assertSame($slot, $session->slot());
+            self::assertSame($target, $session->grant()['target'] ?? null);
+            self::assertSame($password, $session->grant()['password'] ?? null);
+            session_write_close();
+        }
+
+        // A request outside any slot belongs to no session, even with both
+        // accounts' cookies in the browser.
+        $_SERVER['REQUEST_URI'] = '/api.php';
+        $_SESSION = [];
+        self::assertSame(null, Session::forRequest($config)->slot());
+        self::assertSame(null, Session::forRequest($config)->grant());
+
+        $_SERVER['REQUEST_URI'] = '/s/'.$acme.'/';
+        self::assertSame(null, Session::forRequest(Config::fromArray($dir, ['session' => ['save_path' => $dir, 'secure' => false]]))->slot());
+
+        unset($_SERVER['REQUEST_URI']);
+        session_name('ValkeySimplySession');
+    }
+
+    public function testASessionEndsOnceItsSocketIsGoneWhereTheInstanceServesMany(): void
+    {
+        $dir = self::tempDir();
+        $connection = new Connection(Config::fromArray($dir, ['redis' => ['socket' => $dir.'/{target}/valkey.sock'], 'session' => ['slots' => true]]));
+
+        try {
+            $connection->open(['target' => 'gone', 'user' => null, 'password' => null, 'db' => 0]);
+            self::assertTrue(false, 'A session without its socket must not connect.');
+        } catch (UserError $e) {
+            self::assertSame(401, $e->status);
+            self::assertTrue(str_contains($e->getMessage(), 'Your session has ended.'));
+        }
+    }
+
     public function testAVisitorWithoutASessionCookieLeavesNoSessionFile(): void
     {
         $dir = self::tempDir();

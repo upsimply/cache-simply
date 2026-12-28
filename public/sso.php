@@ -53,6 +53,10 @@ try {
     $tokens->prune();
 }
 
-$session->signIn($grant);
+// With a session per account, the session starts under the account's own
+// path, and whatever another tab has open stays as it is.
+$slot = (bool) $config->get('session.slots') ? Session::slotFor($grant) : null;
 
-header('Location: ./');
+(new Session($config, $slot))->signIn($grant);
+
+header('Location: ./'.($slot !== null ? 's/'.$slot.'/' : ''));

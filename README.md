@@ -96,6 +96,7 @@ Most installs only need `.env`. The settings that matter:
 | `VALKEY_SIMPLY_SSO_REQUIRE_BINDING` | `true` refuses tokens that are not bound to a browser. Default `false`. |
 | `VALKEY_SIMPLY_PANEL_URL` | Linked from the signed-out page. |
 | `VALKEY_SIMPLY_SESSION_SECURE` | Keep `true` in production; `false` only for local HTTP. |
+| `VALKEY_SIMPLY_SESSION_SLOTS` | `true` keeps one session per account under `/s/<slot>/`, so two accounts open in two tabs do not replace each other. Needs a rewrite in the web server. Default `false`. See "One instance for many servers". |
 
 See [`.env.example`](.env.example) for all of them.
 
@@ -137,6 +138,15 @@ The token is spent on first use, whoever opens it, and expires after `VALKEY_SIM
 Without the binding, anyone given a link can open it, and whoever issued it can sign someone else into their own instance. A token without `binding` is still accepted, so a panel can move to bound tokens at its own pace; once it binds every token, set `VALKEY_SIMPLY_SSO_REQUIRE_BINDING=true` to refuse any that are not.
 
 [`examples/issue-token.php`](examples/issue-token.php) shows the panel side. If it is reached without a `binding`, it sends the browser to `sso.php?start` first, so the panel's existing button can keep pointing at it.
+
+## One instance for many servers
+
+By default one install sits on the server whose instances it opens. A single install can instead sit in front of many servers, without being able to reach any of them over the network: something else (an SSH tunnel manager, say) opens a Unix socket per sign-on, and the token's `target` says which one.
+
+- Set `VALKEY_SIMPLY_SOCKET` to a path with a directory per sign-on, such as `/run/tunnels/valkey/{target}/valkey.sock`. A target is an identifier (`A-Z a-z 0-9 _ -`), never a path.
+- Set `VALKEY_SIMPLY_SESSION_SLOTS=true`, so a person with two accounts open has a session for each. Sessions then live under `/s/<slot>/`, and the web server strips that prefix before PHP sees the path (`rewrite ^/s/[0-9a-f]{16}/(.*)$ /$1 last;` in nginx, see [`examples/nginx.conf`](examples/nginx.conf)). The slot comes from the token's `user` and `label`, so give each account a label of its own. The same account opened again takes the place of its earlier session. With this on, a session whose socket is gone has ended, and is told to open the app again from the panel.
+- Set `VALKEY_SIMPLY_SSO_REQUIRE_BINDING=true`: with one hostname for every account, a sign-on link that worked in any browser would be worth stealing.
+- Run the PHP-FPM pool with no network access at all (systemd's `RestrictAddressFamilies=AF_UNIX` and `IPAddressDeny=any`). The sockets are then the only thing it can reach, and each still asks for its account's password.
 
 ## Security notes
 

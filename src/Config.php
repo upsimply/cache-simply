@@ -91,6 +91,10 @@ final class Config
                 'save_path' => $root.'/storage/sessions',
                 'name' => 'ValkeySimplySession',
                 'secure' => true,
+                // Keep one session per account under /s/<slot>/, so two
+                // accounts open in two tabs do not replace each other. The
+                // web server has to strip the prefix; see the README.
+                'slots' => false,
                 'idle_timeout' => 1800,
                 'lifetime' => 28800,
             ],

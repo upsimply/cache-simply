@@ -14,7 +14,7 @@ $config = require dirname(__DIR__).'/bootstrap.php';
 
 valkey_simply_headers();
 
-$session = new Session($config);
+$session = Session::forRequest($config);
 
 // Always posted, with the session's CSRF token: a link on another site could
 // otherwise start an export of the whole keyspace in a signed-in browser.

@@ -43,6 +43,8 @@ return [
         'save_path' => __DIR__.'/storage/sessions',
         'name' => 'ValkeySimplySession',
         'secure' => true,
+        // One session per account under /s/<slot>/; see the README.
+        'slots' => false,
         'idle_timeout' => 1800,
         'lifetime' => 28800,
     ],

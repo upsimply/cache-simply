@@ -28,6 +28,13 @@ final class Connection
         try {
             $socket = $this->socketFor($grant['target']);
 
+            // With a session per account, a socket is made for the sign-on.
+            // Once it has been taken away, whatever opened it has ended the
+            // session, and there is nothing to wait on a connection for.
+            if ($socket !== null && (bool) $this->config->get('session.slots') && ! file_exists($socket)) {
+                throw new UserError('Your session has ended. Open Valkey Simply again from your control panel.', 401);
+            }
+
             $socket !== null
                 ? $redis->connect($socket, 0, (float) $this->config->get('redis.timeout'))
                 : $redis->connect(
