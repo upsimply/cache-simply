@@ -259,10 +259,30 @@ document.addEventListener('alpine:init', () => {
             this.pending++;
 
             try {
-                const response = await fetch(url, { credentials: 'same-origin', ...options });
+                const response = await this.send(url, { credentials: 'same-origin', ...options });
                 return await this.unwrap(response);
             } finally {
                 this.pending--;
+            }
+        },
+
+        /**
+         * Send a request, waiting out a 429. The server holds an account to
+         * a few requests at once and turns one more away before doing any
+         * of it, so the same request is sent again after the wait it names.
+         * Past the last try the refusal is returned, and shown as an error.
+         */
+        async send(url, options, tries = 3) {
+            for (let attempt = 1; ; attempt++) {
+                const response = await fetch(url, options);
+
+                if (response.status !== 429 || attempt >= tries) {
+                    return response;
+                }
+
+                const seconds = Math.min(10, Math.max(1, Number(response.headers.get('Retry-After')) || 1));
+
+                await new Promise((resolve) => { setTimeout(resolve, seconds * 1000); });
             }
         },
 
@@ -833,7 +853,7 @@ document.addEventListener('alpine:init', () => {
                     throw new Error('This export was made by a newer version of Valkey Simply.');
                 }
 
-                const total = { imported: 0, skipped: 0, failed: [] };
+                const total = { imported: 0, skipped: 0, failed: [], incomplete: document.incomplete === true };
 
                 for (const batch of importBatches(document.keys)) {
                     const part = await this.api('import', { body: { keys: batch, mode } });
@@ -849,6 +869,11 @@ document.addEventListener('alpine:init', () => {
             if (result) {
                 this.importResult = { ...result, done: true };
                 this.notify(`Imported ${result.imported.toLocaleString()} key${result.imported === 1 ? '' : 's'}.`);
+
+                // An export that ran out of time says so in the file.
+                if (result.incomplete) {
+                    this.notify('This export was cut short when it was made. Only the keys it holds were imported.', 'error');
+                }
             }
 
             // Whatever was imported before a failure is in the database too.

@@ -52,6 +52,9 @@ final class Env
         'VALKEY_SIMPLY_ITEM_PREVIEW' => ['limits.item_preview', 'int'],
         'VALKEY_SIMPLY_SCAN_PAGE' => ['limits.scan_page', 'int'],
         'VALKEY_SIMPLY_BULK_BUDGET' => ['limits.bulk_budget', 'int'],
+        'VALKEY_SIMPLY_CONCURRENT_REQUESTS' => ['limits.concurrent_requests', 'int'],
+        'VALKEY_SIMPLY_CONCURRENT_EXPORTS' => ['limits.concurrent_exports', 'int'],
+        'VALKEY_SIMPLY_EXPORT_BUDGET' => ['limits.export_budget', 'int'],
         'VALKEY_SIMPLY_DECODE_SERIALIZED' => ['decode_serialized', 'bool'],
     ];
 

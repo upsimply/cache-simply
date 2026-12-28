@@ -103,7 +103,8 @@ final class Config
                 'idle_timeout' => 1800,
                 'lifetime' => 28800,
             ],
-            // One lock file per instance, held while an export of it runs.
+            // Lock files, a handful per account: what holds an account to
+            // the requests it may have running at once (limits.concurrent_*).
             'lock_dir' => $root.'/storage/locks',
             'panel_url' => null,
             'title' => 'Valkey Simply',
@@ -112,6 +113,14 @@ final class Config
                 'item_preview' => 65536,
                 'scan_page' => 200,
                 'bulk_budget' => 10,
+                // Requests one account may have running at once: the page's
+                // own short ones, and exports. One more is answered 429.
+                // 0 for any number.
+                'concurrent_requests' => 3,
+                'concurrent_exports' => 1,
+                // Seconds an export may run before it stops where it got
+                // to, and says so in the file. 0 for as long as it takes.
+                'export_budget' => 600,
             ],
             'decode_serialized' => true,
         ];

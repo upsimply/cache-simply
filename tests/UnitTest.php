@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace ValkeySimply\Tests;
 
+use Redis;
+use ValkeySimply\AccountLimit;
+use ValkeySimply\Api;
+use ValkeySimply\Client;
 use ValkeySimply\Codec;
 use ValkeySimply\Config;
 use ValkeySimply\Connection;
@@ -253,6 +257,136 @@ final class UnitTest extends TestCase
 
         self::assertSame(1, count(glob($dir.'/sess_*') ?: []));
         self::assertSame('1', ini_get('session.gc_probability'), 'Expired session files must be collected by PHP itself.');
+    }
+
+    public function testAnAccountIsHeldToSoManyRequestsOfAKindAtOnce(): void
+    {
+        $dir = self::tempDir().'/locks';
+        $requests = [new AccountLimit($dir), new AccountLimit($dir), new AccountLimit($dir)];
+
+        self::assertTrue($requests[0]->acquire('acct-one', AccountLimit::REQUESTS, 2));
+        self::assertTrue($requests[1]->acquire('acct-one', AccountLimit::REQUESTS, 2));
+        self::assertTrue(! $requests[2]->acquire('acct-one', AccountLimit::REQUESTS, 2), 'A third request of the account must be refused.');
+
+        // Another kind of request, and another account, have places of their own.
+        self::assertTrue($requests[2]->acquire('acct-one', AccountLimit::EXPORTS, 1));
+        self::assertTrue($requests[2]->acquire('acct-two', AccountLimit::EXPORTS, 1));
+        self::assertTrue(! (new AccountLimit($dir))->acquire('acct-one', AccountLimit::EXPORTS, 1), 'A second export of the same account must be refused.');
+
+        // A request that ended has given its place back.
+        $requests[2]->release();
+        self::assertTrue((new AccountLimit($dir))->acquire('acct-one', AccountLimit::EXPORTS, 1));
+
+        // 0 switches a limit off, and leaves no file behind.
+        $off = self::tempDir().'/off';
+        self::assertTrue((new AccountLimit($off))->acquire('acct-one', AccountLimit::REQUESTS, 0));
+        self::assertTrue(! is_dir($off));
+
+        // Where the directory cannot be used, nothing is held back.
+        $file = self::tempDir().'/file';
+        touch($file);
+        self::assertTrue((new AccountLimit($file.'/locks'))->acquire('acct-one', AccountLimit::EXPORTS, 1));
+        self::assertTrue((new AccountLimit($file.'/locks'))->acquire('acct-one', AccountLimit::EXPORTS, 1));
+    }
+
+    public function testTheApiTurnsARequestAwayWhileTheAccountsPlacesAreTaken(): void
+    {
+        $dir = self::tempDir();
+        $config = Config::fromArray($dir, [
+            'session' => ['save_path' => $dir.'/sessions', 'secure' => false],
+            'limits' => ['concurrent_requests' => 1],
+        ]);
+        mkdir($dir.'/sessions');
+
+        $grant = ['target' => 'h42', 'user' => null, 'password' => null, 'db' => 0, 'prefix' => null, 'label' => 'Acme'];
+        $session = new Session($config);
+        $session->signIn($grant);
+        // What the browser sends back on every later request.
+        $_COOKIE[session_name()] = session_id();
+        $api = new Api($config, $session, new Connection($config));
+
+        $other = new AccountLimit($dir.'/storage/locks');
+        self::assertTrue($other->acquire($session->account($grant), AccountLimit::REQUESTS, 1));
+
+        $error = self::assertThrows(UserError::class, fn () => $api->handle('GET', 'session', [], []), 'busy with your other requests');
+        self::assertSame([429, 1], [$error->status, $error->retryAfter]);
+
+        // A request that ended has given its place back, its own included.
+        $other->release();
+        self::assertSame('Acme', $api->handle('GET', 'session', [], [])['label']);
+        self::assertSame('Acme', $api->handle('GET', 'session', [], [])['label']);
+
+        session_write_close();
+        unset($_COOKIE[session_name()]);
+    }
+
+    public function testLockFilesAreNamedByAHashAndThoseLeftUnusedAreRemoved(): void
+    {
+        $dir = self::tempDir().'/locks';
+        $held = new AccountLimit($dir);
+        $ended = new AccountLimit($dir);
+
+        self::assertTrue($held->acquire('../../etc/passwd', AccountLimit::EXPORTS, 1));
+        self::assertTrue($ended->acquire('acct-two', AccountLimit::EXPORTS, 1));
+        $ended->release();
+
+        // What an export of a target left behind before places were the account's.
+        touch($dir.'/h42.lock', time() - 2 * 86400);
+
+        $files = array_values(array_diff(glob($dir.'/*') ?: [], [$dir.'/h42.lock']));
+        self::assertSame(2, count($files));
+
+        foreach ($files as $file) {
+            self::assertTrue(preg_match('/^[a-f0-9]{32}\.[0-9]+$/', basename($file)) === 1, basename($file));
+        }
+
+        // Nothing is removed within the day, and never a file a request holds.
+        $ended->prune();
+        self::assertSame(2, count(glob($dir.'/*') ?: []));
+
+        $ended->prune(time() + 2 * 86400);
+        self::assertSame(1, count(glob($dir.'/*') ?: []));
+        self::assertTrue(! (new AccountLimit($dir))->acquire('../../etc/passwd', AccountLimit::EXPORTS, 1));
+    }
+
+    public function testAnAccountIsItsSlotWhereTheInstanceServesManyAndItsTargetToo(): void
+    {
+        $dir = self::tempDir();
+        $config = Config::fromArray($dir, ['session' => ['save_path' => $dir]]);
+        $grant = ['target' => 'h42', 'user' => null, 'label' => 'Acme'];
+        $session = new Session($config);
+
+        // One instance per server: the target is the instance's lasting name.
+        self::assertTrue(preg_match('/^[a-f0-9]{16}$/', $session->account($grant)) === 1);
+        self::assertSame($session->account($grant), $session->account($grant));
+        self::assertTrue($session->account($grant) !== $session->account([...$grant, 'target' => 'h43']));
+
+        // A session per account: the target is new for every sign-on, and
+        // the account is the slot whatever it is.
+        $slot = Session::slotFor($grant);
+        self::assertSame($slot, (new Session($config, $slot))->account($grant));
+        self::assertSame($slot, (new Session($config, $slot))->account([...$grant, 'target' => 'a-later-sign-on']));
+    }
+
+    public function testAnExportPastItsTimeEndsWhereItGotToAndSaysSo(): void
+    {
+        // The deadline is looked at before each key, so none is read here.
+        $transfer = new Transfer(new Client(new Redis));
+        $export = static function (string $format, ?float $deadline) use ($transfer): string {
+            $out = '';
+            $transfer->export($deadline === null ? [] : ['a', 'b'], $format, 0, static function (string $chunk) use (&$out): void {
+                $out .= $chunk;
+            }, $deadline);
+
+            return $out;
+        };
+
+        $json = json_decode($export('json', microtime(true) - 1), true);
+        self::assertSame(['format' => 'valkey-simply', 'keys' => [], 'incomplete' => true], ['format' => $json['format'], 'keys' => $json['keys'], 'incomplete' => $json['incomplete']]);
+        self::assertTrue(str_contains($export('redis', microtime(true) - 1), "\n# EXPORT INCOMPLETE: stopped at its time limit after 0 keys."));
+
+        self::assertTrue(! array_key_exists('incomplete', json_decode($export('json', null), true)));
+        self::assertTrue(! str_contains($export('redis', null), 'INCOMPLETE'));
     }
 
     public function testSecureSessionCookiesCannotBeSetFromASiblingSubdomain(): void

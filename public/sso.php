@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use ValkeySimply\AccountLimit;
 use ValkeySimply\Session;
 use ValkeySimply\SignOnThrottle;
 use ValkeySimply\TokenStore;
@@ -66,6 +67,7 @@ try {
 } finally {
     $tokens->prune();
     $throttle->prune();
+    (new AccountLimit((string) $config->get('lock_dir')))->prune();
 }
 
 // With a session per account, the session starts under the account's own

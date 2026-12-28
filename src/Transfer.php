@@ -67,12 +67,20 @@ final class Transfer
     /**
      * Write an export of the given keys.
      *
+     * With a deadline, the export stops at the first key it comes to after
+     * it, and the file says it is incomplete in a way its format allows: the
+     * JSON stays valid and imports back, with `"incomplete": true` after its
+     * keys; the redis-cli script ends in a comment. A key is never cut in
+     * two, so one key larger than the time allowed is still written whole.
+     *
      * @param  iterable<string>  $keys
      * @param  callable(string): void  $write
+     * @param  ?float  $deadline  the time, as microtime(true) tells it, to stop at
      */
-    public function export(iterable $keys, string $format, int $db, callable $write): int
+    public function export(iterable $keys, string $format, int $db, callable $write, ?float $deadline = null): int
     {
         $count = 0;
+        $incomplete = false;
 
         if ($format === 'json') {
             $write(sprintf(
@@ -86,6 +94,12 @@ final class Transfer
         }
 
         foreach ($keys as $key) {
+            if ($deadline !== null && microtime(true) >= $deadline) {
+                $incomplete = true;
+
+                break;
+            }
+
             $written = $format === 'json'
                 ? $this->writeJson($key, $count > 0 ? ",\n" : "\n", $write)
                 : $this->writeCommands($key, $write);
@@ -96,7 +110,9 @@ final class Transfer
         }
 
         if ($format === 'json') {
-            $write("\n]\n}\n");
+            $write("\n]".($incomplete ? ",\n\"incomplete\": true" : '')."\n}\n");
+        } elseif ($incomplete) {
+            $write(sprintf("# EXPORT INCOMPLETE: stopped at its time limit after %d keys. The rest are missing.\n", $count));
         }
 
         return $count;

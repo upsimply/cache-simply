@@ -67,6 +67,23 @@ final class Session
         return $this->slot;
     }
 
+    /**
+     * What a grant's account is counted under, where requests are held to so
+     * many at once ({@see AccountLimit}). Every session of one account
+     * shares it.
+     *
+     * With a session per account that is the session's slot, and never the
+     * target, which is then made anew for every sign-on. Without, a target
+     * is an instance's lasting name, and it tells accounts apart together
+     * with the user and the label.
+     *
+     * @param  array{target: string, user: ?string, label: string}  $grant
+     */
+    public function account(array $grant): string
+    {
+        return $this->slot ?? substr(hash('sha256', $grant['target']."\n".($grant['user'] ?? '')."\n".$grant['label']), 0, 16);
+    }
+
     public function start(): void
     {
         if (session_status() === PHP_SESSION_ACTIVE) {

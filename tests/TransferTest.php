@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ValkeySimply\Tests;
 
-use ValkeySimply\ExportLock;
 use ValkeySimply\Transfer;
 use ValkeySimply\UserError;
 
@@ -121,21 +120,6 @@ final class TransferTest extends TestCase
 
             self::assertTrue($before === $this->contents(), "The {$format} export did not bring every key back whole.");
         }
-    }
-
-    public function testOnlyOneExportOfAnInstanceRunsAtATime(): void
-    {
-        $dir = self::tempDir().'/locks';
-        $first = new ExportLock($dir);
-        $second = new ExportLock($dir);
-
-        self::assertTrue($first->acquire('h42'));
-        self::assertTrue(! $second->acquire('h42'), 'A second export of the same instance must be refused.');
-        self::assertTrue($second->acquire('h43'), 'Another instance is not held back.');
-
-        $first->release();
-        self::assertTrue((new ExportLock($dir))->acquire('h42'));
-        self::assertThrows(UserError::class, fn () => $first->acquire('../h42'), 'Invalid target');
     }
 
     /**
