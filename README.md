@@ -94,6 +94,7 @@ Most installs only need `.env`. The settings that matter:
 | `VALKEY_SIMPLY_TOKEN_TTL` | Seconds a token stays valid. Default 60. |
 | `VALKEY_SIMPLY_SSO_ISSUE_URL` | The panel page `sso.php?start` sends the browser to, for a token bound to it. See below. |
 | `VALKEY_SIMPLY_SSO_REQUIRE_BINDING` | `true` refuses tokens that are not bound to a browser. Default `false`. |
+| `VALKEY_SIMPLY_SSO_MAX_ATTEMPTS`, `VALKEY_SIMPLY_SSO_ATTEMPT_WINDOW` | Sign-on attempts that may fail from one address within the window before it is answered 429. Default 20 in 300 seconds; 0 switches the limit off. |
 | `VALKEY_SIMPLY_PANEL_URL` | Linked from the signed-out page. |
 | `VALKEY_SIMPLY_SESSION_SECURE` | Keep `true` in production; `false` only for local HTTP. |
 | `VALKEY_SIMPLY_SESSION_SLOTS` | `true` keeps one session per account under `/s/<slot>/`, so two accounts open in two tabs do not replace each other. Needs a rewrite in the web server. Default `false`. See "One instance for many servers". |
@@ -150,6 +151,7 @@ By default one install sits on the server whose instances it opens. A single ins
 
 ## Security notes
 
+- There is no password form and no other way in than a token the panel wrote: set `VALKEY_SIMPLY_SSO_REQUIRE_BINDING=true` and every sign-on also has to come from the browser the panel issued it to. An address whose sign-on attempts keep failing is turned away for a few minutes (`VALKEY_SIMPLY_SSO_MAX_ATTEMPTS`); the address is the one the web server reports, so behind a proxy of your own pass the client's on.
 - **Scope the Redis user.** The app never exposes a raw command console. Even so, give it an ACL user that cannot reconfigure the server, for example:
   `ACL SETUSER panel on >secret ~* &* +@all -@admin -@dangerous +info`
   That user can do everything this app does, but can't run `CONFIG`, `ACL`, `FLUSHALL`, `KEYS`, `DEBUG` or `SHUTDOWN`. Leave out `+info` and the server overview is hidden; the key browser works either way.
