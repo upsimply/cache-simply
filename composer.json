@@ -1,13 +1,13 @@
 {
-    "name": "upsimply/valkey-simply",
+    "name": "upsimply/cache-simply",
     "description": "A small, self-hosted web UI for Redis and Valkey with one-time sign-on, built to sit next to a hosting control panel the way phpMyAdmin does.",
     "type": "project",
     "license": "MIT",
     "keywords": ["redis", "valkey", "admin", "gui", "sso"],
-    "homepage": "https://github.com/upsimply/valkey-simply",
+    "homepage": "https://github.com/upsimply/cache-simply",
     "support": {
-        "issues": "https://github.com/upsimply/valkey-simply/issues",
-        "source": "https://github.com/upsimply/valkey-simply"
+        "issues": "https://github.com/upsimply/cache-simply/issues",
+        "source": "https://github.com/upsimply/cache-simply"
     },
     "require": {
         "php": ">=8.3",
