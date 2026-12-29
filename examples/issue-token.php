@@ -46,6 +46,7 @@ file_put_contents($tokenDir.'/'.$token, json_encode([
     'db' => 0,
     'prefix' => 'wp_abc:',        // optional: open filtered to one site
     'label' => 'example.com',
+    'account' => $account,         // optional: the account's lasting id, [A-Za-z0-9_.-]{1,64}
     'binding' => $binding,        // the browser the token is for
 ]));
 umask($umask);

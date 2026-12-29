@@ -43,6 +43,8 @@ return [
         'save_path' => __DIR__.'/storage/sessions',
         'name' => 'ValkeySimplySession',
         'secure' => true,
+        // One session per account under /s/<slot>/; see the README.
+        'slots' => false,
         'idle_timeout' => 1800,
         'lifetime' => 28800,
     ],
@@ -64,7 +66,18 @@ return [
         'scan_page' => 200,
         // Seconds a pattern delete may run before handing back a cursor.
         'bulk_budget' => 10,
+        // Requests one account may have running at once: the page's own
+        // short ones, and exports. One more is answered 429. 0 for any number.
+        'concurrent_requests' => 3,
+        'concurrent_exports' => 1,
+        // Seconds an export may run before it stops where it got to, and
+        // says so in the file. 0 for as long as it takes.
+        'export_budget' => 600,
     ],
+
+    // Where the lock files that count them are kept, a handful per account.
+    // Writable by the PHP-FPM pool and nobody else.
+    'lock_dir' => __DIR__.'/storage/locks',
 
     // Decode PHP-serialized values for display. Classes are never instantiated.
     'decode_serialized' => true,

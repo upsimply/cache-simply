@@ -23,7 +23,86 @@ final class Session
      */
     private const int SIGN_ON_SECONDS = 600;
 
-    public function __construct(private readonly Config $config) {}
+    /**
+     * @param  ?string  $slot  which of the browser's sessions this is, where
+     *                         the instance keeps one per account (session.slots)
+     */
+    public function __construct(private readonly Config $config, private readonly ?string $slot = null) {}
+
+    /**
+     * The session the current request belongs to.
+     *
+     * An instance in front of many accounts keeps each under a path of its
+     * own, /s/<slot>/, which the web server strips before the request
+     * reaches PHP. The slot picks the cookies, so two accounts open in two
+     * tabs each keep their session. Without session.slots there is one.
+     */
+    public static function forRequest(Config $config): self
+    {
+        if (! (bool) $config->get('session.slots')) {
+            return new self($config);
+        }
+
+        $matched = preg_match('#^/s/([a-f0-9]{16})/#', (string) ($_SERVER['REQUEST_URI'] ?? ''), $match) === 1;
+
+        return new self($config, $matched ? $match[1] : null);
+    }
+
+    /**
+     * The slot a grant's session lives in: the same account opened again
+     * takes the place of its earlier session, another account gets its own.
+     *
+     * The grant's account tells accounts apart, where the panel names one:
+     * it is the account's lasting identity, and nothing else is looked at.
+     * Without one the user and the label do. The label is a name the
+     * customer chooses, so two accounts given the same one would share a
+     * slot: a panel in front of many accounts has to send the account. The
+     * target does not tell them apart where it is made anew for every
+     * sign-on.
+     *
+     * @param  array{user: ?string, label: string, account?: ?string}  $grant
+     */
+    public static function slotFor(array $grant): string
+    {
+        $account = $grant['account'] ?? null;
+
+        // The NUL bytes keep an account apart from every user and label a
+        // grant without one could carry.
+        return substr(hash('sha256', $account !== null
+            ? "\0account\0".$account
+            : ($grant['user'] ?? '')."\n".$grant['label']), 0, 16);
+    }
+
+    public function slot(): ?string
+    {
+        return $this->slot;
+    }
+
+    /**
+     * What a grant's account is counted under, where requests are held to so
+     * many at once ({@see AccountLimit}). Every session of one account
+     * shares it.
+     *
+     * With a session per account that is the session's slot, and never the
+     * target, which is then made anew for every sign-on. Without, it is the
+     * account the grant names, alone. A grant that names none is told apart
+     * by its target, an instance's lasting name there, together with the
+     * user and the label.
+     *
+     * @param  array{target: string, user: ?string, label: string, account?: ?string}  $grant
+     */
+    public function account(array $grant): string
+    {
+        if ($this->slot !== null) {
+            return $this->slot;
+        }
+
+        if (($grant['account'] ?? null) !== null) {
+            return self::slotFor($grant);
+        }
+
+        return substr(hash('sha256', $grant['target']."\n".($grant['user'] ?? '')."\n".$grant['label']), 0, 16);
+    }
 
     public function start(): void
     {
@@ -47,7 +126,7 @@ final class Session
             session_save_path($savePath);
         }
 
-        session_name($this->cookieName());
+        session_name($this->cookieName().$this->slotSuffix());
         session_set_cookie_params(['lifetime' => 0, ...$this->cookieOptions()]);
 
         session_start();
@@ -56,7 +135,7 @@ final class Session
     /**
      * Replace whatever session this browser had with one for the given grant.
      *
-     * @param  array{target: string, user: ?string, password: ?string, db: int, prefix: ?string, label: string}  $grant
+     * @param  array{target: string, user: ?string, password: ?string, db: int, prefix: ?string, label: string, account: ?string}  $grant
      */
     public function signIn(array $grant): void
     {
@@ -93,7 +172,7 @@ final class Session
      * database a tab is on, so two tabs on two databases do not switch each
      * other's. Without one, the database the sign-on opened is used.
      *
-     * @return array{target: string, user: ?string, password: ?string, db: int, prefix: ?string, label: string}|null
+     * @return array{target: string, user: ?string, password: ?string, db: int, prefix: ?string, label: string, account: ?string}|null
      */
     public function grant(mixed $db = null): ?array
     {
@@ -117,6 +196,8 @@ final class Session
         }
 
         $grant = $_SESSION['grant'];
+        // A session opened before grants named an account has none.
+        $grant['account'] ??= null;
 
         if ($_SESSION['secret'] !== null) {
             $password = $this->decrypt((string) $_SESSION['secret']);
@@ -229,7 +310,7 @@ final class Session
             return true;
         }
 
-        $id = $_COOKIE[$this->cookieName()] ?? null;
+        $id = $_COOKIE[$this->cookieName().$this->slotSuffix()] ?? null;
 
         return is_string($id) && $id !== '';
     }
@@ -266,7 +347,16 @@ final class Session
 
     private function keyCookieName(): string
     {
-        return $this->cookieName().'Key';
+        return $this->cookieName().'Key'.$this->slotSuffix();
+    }
+
+    /**
+     * What tells one slot's cookies from another's. The sign-on proof has
+     * none: it is held before there is a session to have a slot.
+     */
+    private function slotSuffix(): string
+    {
+        return $this->slot !== null ? '-'.$this->slot : '';
     }
 
     private function signOnCookieName(): string

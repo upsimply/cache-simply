@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
+use ValkeySimply\AccountLimit;
 use ValkeySimply\Session;
+use ValkeySimply\SignOnThrottle;
 use ValkeySimply\TokenStore;
 use ValkeySimply\UserError;
 
@@ -18,6 +20,13 @@ $fail = static function (string $message, int $status): never {
     echo $message;
     exit;
 };
+
+// A page on another site can make a browser request this one, in an image or
+// a script. Nobody signs on that way, so it is refused, and it is not counted
+// as a failed attempt: the address would be held back for what a page did.
+if (SignOnThrottle::foreignSubrequest($_SERVER['HTTP_SEC_FETCH_SITE'] ?? null, $_SERVER['HTTP_SEC_FETCH_MODE'] ?? null)) {
+    $fail('Open the cache from your control panel.', 403);
+}
 
 // Sign-on bound to this browser starts here: a proof goes into a cookie, and
 // the browser goes to the panel with its hash, to come back with a token that
@@ -38,8 +47,23 @@ if (isset($_GET['start'])) {
 
 $tokens = new TokenStore((string) $config->get('sso.token_dir'), $config->int('sso.token_ttl'), (bool) $config->get('sso.require_binding'));
 
+// An address that keeps presenting tokens that do not work is turned away
+// before the token directory is read for it. A browser that holds a sign-on
+// proof and brings a token of the right shape may still try it: others
+// behind the same address must not be able to lock it out of its own sign-on.
+$throttle = SignOnThrottle::fromConfig($config);
+$address = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+$token = is_string($_GET['token'] ?? null) ? $_GET['token'] : '';
+$wait = $throttle->retryAfter($address);
+$bound = $session->signOnProof() !== null && TokenStore::wellFormed($token);
+
+if ($wait !== null && ! $bound && $session->grant() === null) {
+    header('Retry-After: '.$wait);
+    $fail('Too many sign-on attempts. Wait a few minutes, then open it again from your control panel.', 429);
+}
+
 try {
-    $grant = $tokens->consume((string) ($_GET['token'] ?? ''), $session->signOnProof());
+    $grant = $tokens->consume($token, $session->signOnProof());
 } catch (UserError $e) {
     // A reload of the sign-on URL after it was spent lands the user back in
     // the session it already opened rather than on an error.
@@ -48,11 +72,22 @@ try {
         exit;
     }
 
+    $throttle->hit($address);
+
     $fail($e->getMessage(), $e->status);
 } finally {
-    $tokens->prune();
+    // Each of these lists a directory, so one sign-on in so many does it.
+    if (SignOnThrottle::sweepDue()) {
+        $tokens->prune();
+        $throttle->prune();
+        (new AccountLimit((string) $config->get('lock_dir')))->prune();
+    }
 }
 
-$session->signIn($grant);
+// With a session per account, the session starts under the account's own
+// path, and whatever another tab has open stays as it is.
+$slot = (bool) $config->get('session.slots') ? Session::slotFor($grant) : null;
 
-header('Location: ./');
+(new Session($config, $slot))->signIn($grant);
+
+header('Location: ./'.($slot !== null ? 's/'.$slot.'/' : ''));

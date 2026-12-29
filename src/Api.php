@@ -61,6 +61,27 @@ final class Api
 
         $this->session->release();
 
+        $limit = new AccountLimit((string) $this->config->get('lock_dir'));
+
+        if (! $limit->acquire($this->session->account($grant), AccountLimit::REQUESTS, $this->config->int('limits.concurrent_requests'))) {
+            throw new UserError('The cache is busy with your other requests. Wait a moment and try again.', 429, 1);
+        }
+
+        try {
+            return $this->dispatch($grant, $action, $query, $body);
+        } finally {
+            $limit->release();
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $grant
+     * @param  array<string, mixed>  $query
+     * @param  array<string, mixed>  $body
+     * @return array<string, mixed>
+     */
+    private function dispatch(array $grant, string $action, array $query, array $body): array
+    {
         return match ($action) {
             'session' => $this->sessionPayload($grant),
             'info' => $this->info($grant)->summary($grant['db']),

@@ -25,13 +25,18 @@ if ($method === 'POST') {
     }
 }
 
-$api = new Api($config, new Session($config), new Connection($config));
+$api = new Api($config, Session::forRequest($config), new Connection($config));
 
 try {
     $data = $api->handle($method, (string) ($_GET['action'] ?? ''), $_GET, $body, $_SERVER['HTTP_X_CSRF_TOKEN'] ?? null);
     echo json_encode(['data' => $data], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
 } catch (UserError $e) {
     http_response_code($e->status);
+
+    if ($e->retryAfter !== null) {
+        header('Retry-After: '.$e->retryAfter);
+    }
+
     echo json_encode(['error' => $e->getMessage()], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
 } catch (Throwable $e) {
     error_log('valkey-simply: '.$e);

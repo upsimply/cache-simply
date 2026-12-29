@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
+use ValkeySimply\AccountLimit;
 use ValkeySimply\Client;
 use ValkeySimply\Codec;
 use ValkeySimply\Connection;
-use ValkeySimply\ExportLock;
 use ValkeySimply\Session;
 use ValkeySimply\Transfer;
 use ValkeySimply\UserError;
@@ -14,7 +14,7 @@ $config = require dirname(__DIR__).'/bootstrap.php';
 
 valkey_simply_headers();
 
-$session = new Session($config);
+$session = Session::forRequest($config);
 
 // Always posted, with the session's CSRF token: a link on another site could
 // otherwise start an export of the whole keyspace in a signed-in browser.
@@ -59,16 +59,25 @@ try {
     exit($e->getMessage());
 }
 
-// Held until the request ends, the browser giving up on the download included.
-$lock = new ExportLock((string) $config->get('lock_dir'));
+// An export streams for as long as the keyspace takes and holds a PHP worker
+// all the while, so an account has one at a time. The place is the account's,
+// not the sign-on's, and is kept until the request ends, the browser giving
+// up on the download included.
+$limit = new AccountLimit((string) $config->get('lock_dir'));
 
-if (! $lock->acquire($grant['target'])) {
+if (! $limit->acquire($session->account($grant), AccountLimit::EXPORTS, $config->int('limits.concurrent_exports'))) {
     http_response_code(429);
+    header('Retry-After: 30');
     header('Content-Type: text/plain; charset=utf-8');
-    exit('An export of this instance is still running. Wait for it to finish, or cancel it, and try again.');
+    exit('An export of the cache is still running. Wait for it to finish, or cancel it, and try again.');
 }
 
 set_time_limit(0);
+
+// However large the keyspace, the worker is given back after so long: the
+// file then ends where it got to, and says so.
+$budget = $config->int('limits.export_budget');
+$deadline = $budget > 0 ? microtime(true) + $budget : null;
 
 $filename = sprintf('redis-%s-db%d-%s.%s', preg_replace('/[^A-Za-z0-9_-]/', '', $grant['target']), $grant['db'], gmdate('Ymd-His'), $format === 'json' ? 'json' : 'redis');
 
@@ -80,11 +89,11 @@ try {
     $transfer->export($keys, $format, $grant['db'], static function (string $chunk): void {
         echo $chunk;
         flush();
-    });
+    }, $deadline);
 } catch (UserError $e) {
     // Headers are gone by now; the best that can be done is to make the file
     // visibly incomplete rather than silently short.
     echo "\n# EXPORT FAILED: ".$e->getMessage()."\n";
 }
 
-$lock->release();
+$limit->release();

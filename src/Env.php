@@ -38,9 +38,13 @@ final class Env
         'VALKEY_SIMPLY_TOKEN_TTL' => ['sso.token_ttl', 'int'],
         'VALKEY_SIMPLY_SSO_ISSUE_URL' => ['sso.issue_url', 'string'],
         'VALKEY_SIMPLY_SSO_REQUIRE_BINDING' => ['sso.require_binding', 'bool'],
+        'VALKEY_SIMPLY_SSO_MAX_ATTEMPTS' => ['sso.max_attempts', 'int'],
+        'VALKEY_SIMPLY_SSO_ATTEMPT_WINDOW' => ['sso.attempt_window', 'int'],
+        'VALKEY_SIMPLY_SSO_THROTTLE_DIR' => ['sso.throttle_dir', 'string'],
         'VALKEY_SIMPLY_SESSION_PATH' => ['session.save_path', 'string'],
         'VALKEY_SIMPLY_SESSION_NAME' => ['session.name', 'string'],
         'VALKEY_SIMPLY_SESSION_SECURE' => ['session.secure', 'bool'],
+        'VALKEY_SIMPLY_SESSION_SLOTS' => ['session.slots', 'bool'],
         'VALKEY_SIMPLY_SESSION_IDLE_TIMEOUT' => ['session.idle_timeout', 'int'],
         'VALKEY_SIMPLY_SESSION_LIFETIME' => ['session.lifetime', 'int'],
         'VALKEY_SIMPLY_LOCK_DIR' => ['lock_dir', 'string'],
@@ -48,6 +52,9 @@ final class Env
         'VALKEY_SIMPLY_ITEM_PREVIEW' => ['limits.item_preview', 'int'],
         'VALKEY_SIMPLY_SCAN_PAGE' => ['limits.scan_page', 'int'],
         'VALKEY_SIMPLY_BULK_BUDGET' => ['limits.bulk_budget', 'int'],
+        'VALKEY_SIMPLY_CONCURRENT_REQUESTS' => ['limits.concurrent_requests', 'int'],
+        'VALKEY_SIMPLY_CONCURRENT_EXPORTS' => ['limits.concurrent_exports', 'int'],
+        'VALKEY_SIMPLY_EXPORT_BUDGET' => ['limits.export_budget', 'int'],
         'VALKEY_SIMPLY_DECODE_SERIALIZED' => ['decode_serialized', 'bool'],
     ];
 

@@ -28,6 +28,8 @@ namespace ValkeySimply;
  *   prefix    optional  key pattern to open the key list on
  *   binding   optional  the hash sso.php?start sent to the panel
  *   label     optional  name shown in the header
+ *   account   optional  [A-Za-z0-9_.-]{1,64}, the account's lasting identity:
+ *                       what its session slot and its request limit go by
  */
 final class TokenStore
 {
@@ -46,14 +48,23 @@ final class TokenStore
     }
 
     /**
+     * Whether a string has the shape of a token. It says nothing about
+     * whether one was issued.
+     */
+    public static function wellFormed(string $token): bool
+    {
+        return preg_match('/^[a-f0-9]{32,128}$/D', $token) === 1;
+    }
+
+    /**
      * Spend a token and return the session it grants.
      *
      * @param  ?string  $proof  the sign-on proof this browser holds, if any
-     * @return array{target: string, user: ?string, password: ?string, db: int, prefix: ?string, label: string}
+     * @return array{target: string, user: ?string, password: ?string, db: int, prefix: ?string, label: string, account: ?string}
      */
     public function consume(string $token, ?string $proof = null): array
     {
-        if (preg_match('/^[a-f0-9]{32,128}$/', $token) !== 1) {
+        if (! self::wellFormed($token)) {
             throw new UserError('Invalid sign-on link.', 403);
         }
 
@@ -109,13 +120,21 @@ final class TokenStore
 
     /**
      * @param  array<mixed>  $payload
-     * @return array{target: string, user: ?string, password: ?string, db: int, prefix: ?string, label: string}
+     * @return array{target: string, user: ?string, password: ?string, db: int, prefix: ?string, label: string, account: ?string}
      */
     public static function validate(array $payload): array
     {
         $target = $payload['target'] ?? null;
 
-        if (! is_string($target) || preg_match('/^[A-Za-z0-9_-]{1,64}$/', $target) !== 1) {
+        if (! is_string($target) || preg_match('/^[A-Za-z0-9_-]{1,64}$/D', $target) !== 1) {
+            throw new UserError('Invalid sign-on link.', 403);
+        }
+
+        // An account that is named has to be one: a malformed one must not
+        // quietly fall back to the label, which a customer chooses.
+        $account = $payload['account'] ?? null;
+
+        if ($account !== null && (! is_string($account) || preg_match('/^[A-Za-z0-9_.-]{1,64}$/D', $account) !== 1)) {
             throw new UserError('Invalid sign-on link.', 403);
         }
 
@@ -130,6 +149,7 @@ final class TokenStore
             'db' => max(0, (int) ($payload['db'] ?? 0)),
             'prefix' => $optional('prefix'),
             'label' => mb_substr($optional('label') ?? $target, 0, 120),
+            'account' => $account,
         ];
     }
 }
